@@ -1,0 +1,40 @@
+; plat_tiles_draw: the 8 x 8 tiles of a chunk from a static buffer. Position: the vertex in game units times the view scale plus the view origin, snapped to whole
+; screen pixels as plat_draw's snapEdges does (floor(p + 0.5)), then the projection (with the Stretch / Crop view). Texture coordinates arrive in texels.
+.fvec mvp[4]
+.fvec xf        ; scale x, scale y, origin x, origin y
+.fvec uvs       ; 1 / page width, -1 / page height, 0, 1
+.fvec col       ; vertex colour (1, 1, 1, alpha)
+
+.constf myconst(1.0, 0.5, 0.0, 0.0)
+.alias ones myconst.xxxx
+.alias half myconst.yyyy
+.alias zero myconst.zzzz
+
+.out outpos position
+.out outtc0 texcoord0
+.out outclr color
+
+.alias invert v0   ; x, y (game units, chunk local), u, v (texels)
+
+.proc main
+	mul r0.xy, xf.xy, invert.xy
+	add r0.xy, xf.zw, r0.xy
+	add r0.xy, half, r0.xy
+	flr r0.xy, r0.xy
+	mov r0.z, zero
+	mov r0.w, ones
+
+	dp4 outpos.x, mvp[0], r0
+	dp4 outpos.y, mvp[1], r0
+	dp4 outpos.z, mvp[2], r0
+	dp4 outpos.w, mvp[3], r0
+
+	mul r1.xy, uvs.xy, invert.zw
+	add r1.xy, uvs.zw, r1.xy
+	mov r1.zw, zero
+	mov outtc0, r1
+
+	mov outclr, col
+
+	end
+.end

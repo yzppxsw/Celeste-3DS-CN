@@ -1,0 +1,33 @@
+; ColorGrade on the GPU (plat_rt_grade_lut): position * matrix, UV through, and a constant tangent frame for the fragment lighting (identity quaternion, view = +Z): the
+; lighting unit reads the normal from the bump / normal-map texture, so the colour of the target becomes the normal and a LUT of the light . normal product is a per-channel colour curve.
+.fvec mvp[4]
+.fvec quat
+
+.constf c_one(1.0, 0.0, 0.0, 0.0)
+.constf c_quat(0.0, 0.0, 0.0, 1.0)
+.constf c_view(0.0, 0.0, 1.0, 0.0)
+.alias ones c_one.xxxx
+
+.out outpos position
+.out outtc0 texcoord0
+.out outquat normalquat
+.out outview view
+
+.alias inpos v0
+.alias intc v1
+
+.proc main
+	mov r0.xyz, inpos
+	mov r0.w, ones
+
+	dp4 outpos.x, mvp[0], r0
+	dp4 outpos.y, mvp[1], r0
+	dp4 outpos.z, mvp[2], r0
+	dp4 outpos.w, mvp[3], r0
+
+	mov outtc0, intc
+	mov outquat, quat
+	mov outview, c_view
+
+	end
+.end

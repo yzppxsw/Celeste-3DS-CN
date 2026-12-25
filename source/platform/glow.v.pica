@@ -1,0 +1,29 @@
+; plat_rt_glow (the MagicGlow gather of the heart poem and the BreathingMinigame): position * matrix and two texture coordinates, the source's and the noise
+; texture's. The second one arrives in the attribute the Texture.fx stream uses for the vertex colour (xy).
+.fvec mvp[4]
+
+.constf myconst(1.0, 0.0, 0.0, 0.0)
+.alias ones myconst.xxxx
+
+.out outpos position
+.out outtc0 texcoord0
+.out outtc1 texcoord1
+
+.alias inpos v0
+.alias intc v1
+.alias intc2 v2
+
+.proc main
+	mov r0.xyz, inpos
+	mov r0.w, ones
+
+	dp4 outpos.x, mvp[0], r0
+	dp4 outpos.y, mvp[1], r0
+	dp4 outpos.z, mvp[2], r0
+	dp4 outpos.w, mvp[3], r0
+
+	mov outtc0, intc
+	mov outtc1, intc2
+
+	end
+.end

@@ -1,0 +1,52 @@
+; plat_squads_draw: sprite quads from a static buffer (the crystal spinners). Position: the vertex (half game units from the buffer's origin) times half the view scale
+; plus the view origin; quads that plat_draw would snap are snapped to whole screen pixels (floor(p + 0.5)), the rotated ones are not. Texture coordinates arrive in
+; texels. A black quad keeps the texture's alpha only; the others carry the common alpha.
+.fvec mvp[4]
+.fvec xf        ; scale x / 2, scale y / 2, origin x, origin y
+.fvec uvs       ; 1 / page width, -1 / page height, 0, 1
+.fvec col       ; (1, 1, 1, alpha)
+
+.constf myconst(1.0, 0.5, 0.0, 0.0)
+.alias ones myconst.xxxx
+.alias half myconst.yyyy
+.alias zero myconst.zzzz
+
+.out outpos position
+.out outtc0 texcoord0
+.out outclr color
+
+.alias invert v0   ; x, y (half game units), u, v (texels)
+.alias inflag v1   ; snap (0 / 1), black (0 / 1)
+
+.proc main
+	mul r0.xy, xf.xy, invert.xy
+	add r0.xy, xf.zw, r0.xy
+
+	add r1.xy, half, r0.xy
+	flr r1.xy, r1.xy
+	mul r1.xy, inflag.xx, r1.xy      ; snapped * snap
+	add r2.x, ones, -inflag.x
+	mul r0.xy, r2.xx, r0.xy          ; position * (1 - snap)
+	add r0.xy, r1.xy, r0.xy
+
+	mov r0.z, zero
+	mov r0.w, ones
+	dp4 outpos.x, mvp[0], r0
+	dp4 outpos.y, mvp[1], r0
+	dp4 outpos.z, mvp[2], r0
+	dp4 outpos.w, mvp[3], r0
+
+	mul r3.xy, uvs.xy, invert.zw
+	add r3.xy, uvs.zw, r3.xy
+	mov r3.zw, zero
+	mov outtc0, r3
+
+	add r4.xyz, ones, -inflag.yyy    ; 1 - black
+	mov r5.x, col.w                  ; (one constant register per instruction)
+	add r5.x, ones, -r5.x
+	mul r5.x, inflag.y, r5.x
+	add r4.w, col.w, r5.x            ; black quads are opaque, the others take the common alpha
+	mov outclr, r4
+
+	end
+.end
