@@ -43,7 +43,8 @@ static void game_render_inner();
 // Frame pipelining: once enough draws are recorded since the last hand-over, submit them to the GPU so it renders them while the CPU builds the rest of the frame
 static int pipeLast = 0;
 static void pipeSplit() { if (drawCalls - pipeLast >= 250) { pipeLast = drawCalls; plat_submit(); } }
-bool game_stereo_allowed() { return uiMode == UI_PLAY && !tas.active; }
+bool game_stereo_allowed() { return !tas.active; }
+bool game_stereo_mountain() { return uiMode == UI_OVERWORLD || uiMode == UI_REFLFALL; }
 void game_render() {
 	game_render_inner(); saveIconRender(); fileErrorRender();
 	plat_stereo_layer(STEREO_WORLD);
@@ -53,7 +54,11 @@ static void game_render_inner() {
 #if !defined(__3DS__) || defined(CELESTE_DEBUG)
 	rpIdx = 0; rpFrames++;
 #endif
-	if (!tas.active && uiMode != UI_PLAY) { uiRender(); return; }
+	if (!tas.active && uiMode != UI_PLAY) {
+		plat_stereo_begin();
+		uiRender();
+		return;
+	}
 	float cx = floorf(camX) + (float)lvShakeX, cy = floorf(camY) + (float)lvShakeY; // Level.Render: Camera.Position += ShakeVector
 	lightningBeforeRender(); // LightningRenderer: BeforeRenderHook (the bolts into GameplayBuffers.Lightning)
 	mirrorBeforeRender(); // DreamMirror: BeforeRenderHook (the reflection buffer)
@@ -189,6 +194,7 @@ static void game_render_inner() {
 	ascFaderRender(); // Fader (depth -1000010)
 	RP("hud");
 	zoomEnd();
+	if (stereo && (pauseMenu.on || pauseMenu.giveUp)) plat_stereo_layer(STEREO_SCENERY);
 	if (lvlSnow) lvlSnow->render(); peTextRender(); // Level.Render: HiresSnow and the ending text are drawn after the zoomed level buffer (not zoomed)
 #ifdef FX_SELFTEST
 	fxSelfTest();

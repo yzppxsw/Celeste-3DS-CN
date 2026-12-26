@@ -566,7 +566,7 @@ static C3D_RenderTarget *topTarget = nullptr;
 static C3D_RenderTarget *stereoRight = nullptr;
 static int stereoCanvas = -1;
 static float stereoDepth = 0;
-static bool stereoDrawing = false, stereoBlocked = false;
+static bool stereoDrawing = false, stereoBlocked = false, stereoHasDepth = false;
 // 2D never reads or writes depth (depth2D), so the screens are cleared in colour only; the top target's depth buffer (the mountain) is cleared the first time a frame draws 3D straight to the screen
 static bool topDepthClean = false;
 static void screenClear(C3D_RenderTarget *t, C3D_ClearBits bits) { C2D_Flush(); C3D_FrameSplit(0); C3D_RenderTargetClear(t, bits, 0x000000FF, 0); } // black, opaque (C2D_TargetClear without the depth fill)
@@ -924,8 +924,12 @@ static void stereoRelease() {
 static void stereoPrepare(float slider) {
 	if (!(slider > 0.f)) stereoBlocked = false;
 	if (!(slider > 0.f) || stereoBlocked) { stereoRelease(); return; }
+	// Mountain geometry needs a depth attachment. Release it when returning to gameplay.
+	bool mountain = game_stereo_mountain();
+	if (stereoRight && stereoHasDepth != mountain) stereoRelease();
 	if (!stereoRight) {
-		stereoCanvas = plat_rt_create(400, 240);
+		stereoHasDepth = mountain;
+		stereoCanvas = mountain ? plat_rt_create3d(400, 240) : plat_rt_create(400, 240);
 		if (stereoCanvas >= 0) {
 			plat_rt_origin(stereoCanvas, VX / SCALE, VY / SCALE);
 			stereoRight = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, -1);
@@ -949,6 +953,7 @@ bool plat_stereo_begin() {
 void plat_stereo_layer(StereoPlane plane, bool flip) {
 	if (!stereoDrawing) return;
 	C2D_Flush();
+	bool ui = curScale == 1.f;
 	bool zoom = plat_zoomOn; plat_zoomOn = false; // zoom was already applied inside the plane
 	rtCur = -1; curVX = curVY = 0.f; curScale = 1.f;
 	for (int eye = 0; eye < 2; eye++) {
@@ -959,7 +964,7 @@ void plat_stereo_layer(StereoPlane plane, bool flip) {
 	plat_zoomOn = zoom;
 	stereoDrawing = plane != STEREO_WORLD;
 	plat_rt_set(-1);
-	if (stereoDrawing) plat_rt_clear(0);
+	if (stereoDrawing) { plat_rt_clear(0); if (ui) plat_ui(true); }
 }
 
 void plat_rt_blit_sub_tint(int rt, float sx, float sy, float sw, float sh, float x, float y, float w, float h, float r, float g, float b) {
@@ -1428,7 +1433,7 @@ void plat3d_begin(float fovy, float aspect, float znear, float zfar) {
 	if (!mtnInit()) return;
 	if (rtCur >= 0) { // a texture target (plat_rt_create3d): untilted like citro2d's texture scenes, the 400x225 view at the image's top (the texture's last rows)
 		Mtx_Persp(&mtnProj, fovy, aspect, znear, zfar, false);
-		C3D_SetViewport(0, (u32)(rts[rtCur].tex.height - UI_H), (u32)UI_W, (u32)UI_H);
+		C3D_SetViewport(0, (u32)(rts[rtCur].tex.height - UI_H - (rtCur == stereoCanvas ? (u32)VY : 0)), (u32)UI_W, (u32)UI_H);
 	} else {
 		Mtx_PerspTilt(&mtnProj, fovy, aspect, znear, zfar, false);
 		if (!topDepthClean) { gpuPrepare(); gxQ += 2; screenClear(topTarget, C3D_CLEAR_DEPTH); topDepthClean = true; }

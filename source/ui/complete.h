@@ -86,7 +86,7 @@ struct CompleteRenderer : OwEntity {
 	void render() override { // RenderContent
 		float scrollX = -ScrollX - controlScrollX * controlMult, scrollY = -ScrollY - controlScrollY * controlMult;
 		for (Layer &l : layers) {
-			if (l.def->ui) { if (RenderUI) RenderUI(); continue; }
+			if (l.def->ui) { plat_stereo_layer(STEREO_SKY); if (RenderUI) RenderUI(); continue; }
 			float vx = l.posX, vy = l.posY;
 			if (l.def->scrollX != 0.f || l.def->scrollY != 0.f) { vx = owLerp(l.posX, l.posX + scrollX, l.def->scrollX); vy = owLerp(l.posY, l.posY + scrollY, l.def->scrollY); }
 			vx = floorf(vx); vy = floorf(vy);
@@ -100,6 +100,7 @@ struct CompleteRenderer : OwEntity {
 			drawCalls++;
 			drawWrapped(*im, s, (float)(int)(-l.offX / s) + 1.f, (float)(int)(-l.offY / s) + 1.f, (float)im->origW - 2.f, (float)im->origH - 2.f, vx, vy, l.def->alpha, mir);
 		}
+		if (!HasUI) plat_stereo_layer(STEREO_SKY);
 		if (RenderPostUI) RenderPostUI();
 		if (fadeAlpha > 0.f) rect(0, 0, UI_W, UI_H, owRGBA(0x000000, fadeAlpha));
 	}
@@ -187,6 +188,7 @@ struct AreaCompleteScene {
 		if (phase == LEVELEXIT || !complete) { // LevelExit: black, the snow and the fade-in wipe
 			rect(0, 0, UI_W, UI_H, 0x000000FF);
 			if (snow) snow->render();
+			plat_stereo_layer(STEREO_SCENERY);
 			if (inWipe) inWipe->renderFit();
 		} else {
 			complete->render();

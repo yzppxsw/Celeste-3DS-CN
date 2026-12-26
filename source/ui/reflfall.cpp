@@ -66,6 +66,7 @@ struct OverworldReflectionsFall {
 	void render() {
 		rect(0, 0, UI_W, UI_H, 0x000000FF); // Engine.ClearColor
 		mountain->Render(billboards);
+		plat_stereo_layer(STEREO_SKY);
 		snow->render();
 		if (wipe) wipe->renderFit(); // Scene.Wipe renders after the renderers
 	}

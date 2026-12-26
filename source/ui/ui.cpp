@@ -591,7 +591,7 @@ void uiRender() {
 	if (uiMode == UI_SUMMITVIGNETTE) { rect(0, 0, VIEW_W, VIEW_H, 0x000000FF); summitVignetteRender(); return; }
 	if (uiMode == UI_LEVELENTER) { rect(0, 0, VIEW_W, VIEW_H, 0x000000FF); levelEnterRender(); return; }
 	if (uiMode == UI_REFLFALL) { reflFallRender(); return; }
-	if (uiMode == UI_SPLASH) { rect(0, 0, VIEW_W, VIEW_H, 0x000000FF); splashRender(); return; }
+	if (uiMode == UI_SPLASH) { rect(0, 0, VIEW_W, VIEW_H, 0x000000FF); splashRender(); plat_stereo_layer(STEREO_CARD); return; }
 	if (uiMode == UI_PICO8) { p8Render(); return; }
 	rect(0, 0, VIEW_W, VIEW_H, 0x0F0B1EFF);
 	char buf[96];
@@ -750,6 +750,7 @@ void uiRender() {
 		break;
 	}
 	}
+	plat_stereo_layer(STEREO_CARD); // flat lists, bindings and settings
 }
 
 void uiOverlay() {

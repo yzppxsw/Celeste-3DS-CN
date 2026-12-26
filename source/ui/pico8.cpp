@@ -727,12 +727,14 @@ void p8Render() { // Emulator.Render: the console background, the 128x128 screen
 		plat_ui(false); rect(0, 0, VIEW_W, VIEW_H, 0x000000FF);
 		static int bgs = -2; if (bgs == -2) bgs = findSub("pico8/consolebg");
 		if (bgs >= 0) drawSub(bgs, 0.f, 0.f, 0.f, 0.f);
+		plat_stereo_layer(STEREO_SCENERY);
 		if (p8e.rt >= 0) plat_rt_blit(p8e.rt, RT_BLIT_OVER, 96.f, 26.f, 128.f, 128.f);
 		plat_ui(true); uiHires = true;
 	} else {
 	plat_ui(true); uiHires = true;
 	rect(0, 0, UI_W, UI_H, 0x000000FF);
 	guiDraw(p8bgTex, 0.f, 0.f, 0.f, 0.f, 1.f, 1.f); // ovr/pico8bg is packed at 400x225 (320x180 * 1.25)
+	plat_stereo_layer(STEREO_SCENERY);
 	if (p8e.rt >= 0) plat_rt_blit(p8e.rt, RT_BLIT_OVER, 120.f, 32.5f, 160.f, 160.f);
 	}
 	if (p8e.pauseOpen || p8e.pauseFade > 0.f) {

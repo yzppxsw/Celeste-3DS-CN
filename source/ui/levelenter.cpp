@@ -236,7 +236,7 @@ struct LevelEnterScene {
 	void render() {
 		uiHires = true; plat_ui(true);
 		rect(0, 0, UI_W, UI_H, 0x000000FF);
-		if (kind == LEVEL) renderLevel(); else renderVignette();
+		if (kind == LEVEL) { renderLevel(); plat_stereo_layer(STEREO_CARD); } else renderVignette();
 		plat_ui(false); uiHires = false;
 	}
 	void renderLevel() {
@@ -259,6 +259,7 @@ struct LevelEnterScene {
 		if (hudBg > 0.f) rect(0, 0, UI_W, UI_H, owRGBA(0x000000, hudBg));
 		if (menu) menu->render();
 		snow->render();
+		plat_stereo_layer(STEREO_SCENERY);
 		if (vfade > 0.f) rect(0, 0, UI_W, UI_H, owRGBA(0x000000, vfade));
 		if (textPage < (int)vPages.size() && textAlpha > 0.f && textPage >= 0) { PageXf f; hiPageText(vPages[(size_t)textPage], f, 960.f, 540.f, 0.5f, 0.5f, 1.f, false, textAlpha * (1.f - pauseFade), true); }
 		if (wipe) wipe->renderFit();

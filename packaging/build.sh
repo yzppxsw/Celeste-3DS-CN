@@ -2,15 +2,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p out
-make -j4 JUMBO=1 ROMFS= EXTRA="-DPORT_BUILD=4 -DNO_TEST_SHORTCUTS" ICON=packaging/icon.png APP_TITLE=Celeste APP_DESCRIPTION="Celeste (3DS port)" APP_AUTHOR="3DS port"
-cp celeste3ds.3dsx out/
+make -j4 JUMBO=1 ROMFS= EXTRA="-DPORT_BUILD=5 -DNO_TEST_SHORTCUTS" ICON=packaging/icon.png APP_TITLE=Celeste APP_DESCRIPTION="Celeste 3DS CN V3.1" APP_AUTHOR="yzppx"
 python3 - <<'PY'
 import wave
 with wave.open("out/silence.wav", "wb") as f:
     f.setparams((2, 2, 32728, 0, "NONE", ""))
     f.writeframes(bytes(32728 * 3 * 4))
 PY
-bannertool makesmdh -s Celeste -l 'Celeste (3DS port)' -p '3DS port' -i packaging/icon.png -o out/icon.icn
+bannertool makesmdh -s Celeste -l 'Celeste 3DS CN V3.1' -p 'yzppx' -i packaging/icon.png -o out/icon.icn
+3dsxtool celeste3ds.elf out/celeste3ds.3dsx --smdh=out/icon.icn
 bannertool makebanner -i packaging/banner.png -a out/silence.wav -o out/banner.bnr
-makerom -f cia -o out/celeste3ds.cia -target t -elf celeste3ds.elf -rsf packaging/code.rsf -icon out/icon.icn -banner out/banner.bnr -ver 4
+makerom -f cia -o out/celeste3ds.cia -target t -elf celeste3ds.elf -rsf packaging/code.rsf -icon out/icon.icn -banner out/banner.bnr -ver 5
 

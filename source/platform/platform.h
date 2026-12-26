@@ -258,14 +258,17 @@ bool game_init();
 void game_update(const Input &in);
 void game_render();
 // Per-eye shift in 400-pixel screen units at full depth. Gameplay and HUD stay at convergence.
-enum StereoPlane { STEREO_WORLD = 0, STEREO_SCENERY = 1, STEREO_SKY = 3 };
+enum StereoPlane { STEREO_CARD = -1, STEREO_WORLD = 0, STEREO_SCENERY = 1, STEREO_SKY = 3 };
 struct StereoView { float x, width; };
 inline StereoView stereoView(StereoPlane plane, float slider, bool right) {
+	// Shift flat cards as a unit without stretching glyphs.
+	if (plane == STEREO_CARD) return {right ? slider : -slider, 400.f};
 	// Extend both sides equally before shifting so neither eye sees a gap at the edge.
 	float pad = (float)plane * slider;
 	return {right ? 0.f : -2.f * pad, 400.f + 2.f * pad};
 }
 bool game_stereo_allowed();
+bool game_stereo_mountain();
 bool plat_stereo_begin();
 void plat_stereo_layer(StereoPlane plane, bool flip = false);
 void game_bottom_steps(int n);        // how many 60 Hz frames the next game_render_bottom call stands for (the bottom screen is redrawn every second frame: its snow keeps its speed)

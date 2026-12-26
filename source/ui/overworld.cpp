@@ -397,6 +397,7 @@ void Overworld::render() {
 	Mountain->Render(billboards); // MountainRenderer.BeforeRender + Render
 	mountainBlurEnd();             // GaussianBlur.Blur and MountainModel.Render's buffer + blurB
 	if (vignette >= 0) { const Sub &u = subs[vignette]; drawCalls++; plat_alpha = 0.2f; plat_draw(u.page, u.x, u.y, u.w, u.h, 0, 0, 0, 0, 1, 1, 0); plat_alpha = 1.f; } // OVR.Atlas["vignette"].Draw(.., White * 0.2)
+	plat_stereo_layer(STEREO_SKY);
 	{ // HudRenderer: the HUD-tagged entities, larger Depth first (Ouis 0, file slots 0 / -10, InputEntity -100000)
 		std::vector<OwEntity *> list;
 		for (Oui *u : UIs) if (u->Visible) list.push_back(u);
@@ -404,6 +405,7 @@ void Overworld::render() {
 		std::stable_sort(list.begin(), list.end(), [](OwEntity *a, OwEntity *b) { return a->depth > b->depth; });
 		for (OwEntity *e : list) e->render();
 	}
+	plat_stereo_layer(STEREO_CARD); // menus between the mountain and foreground snow / button prompts
 	inputEntity->render();
 	for (ScreenWipe *w : wipes) w->render();
 	Snow->render(); // MoveToFront(Snow): rendered last
@@ -469,6 +471,7 @@ struct OverworldLoader {
 		if (wipe) wipe->renderFit();
 		HiresSnow *s = Snow ? Snow : (ow ? ow->Snow : nullptr);
 		if (s) s->render();
+		plat_stereo_layer(STEREO_SKY);
 		postcardRender(postcard); // Postcard (Tags.HUD)
 	}
 };
