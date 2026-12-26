@@ -1074,7 +1074,9 @@ int main(int argc, char **argv) {
 	  if (f) { char q[512]; snprintf(q, sizeof q, "%s/font_hi.size", pagesDir.c_str()); FILE *g = fopen(q, "r"); if (g) { if (fscanf(g, "%d %d", &fontHiW, &fontHiH) != 2) fontHiW = 512; fclose(g); }
 	    fontHiPage.resize((size_t)fontHiW * fontHiH * 4); if (fread(fontHiPage.data(), 1, fontHiPage.size(), f) != fontHiPage.size()) fontHiPage.clear(); fclose(f); } }
 	if (getenv("CH")) game_set_start(atoi(getenv("CH")), getenv("ROOM"));
-	if (!game_init()) { fprintf(stderr, "init failed\n"); return 1; }
+	bool menuBoot = getenv("HOST_MENU") != nullptr;
+	if (!game_init(!menuBoot)) { fprintf(stderr, "init failed\n"); return 1; }
+	if (menuBoot) game_ui_begin();
 	{ // dev switches: FXON=<hex mask of FXP_* passes to switch on>, FX_CPU=1 keeps the CPU versions of the GPU-ported passes (A/B comparison of renders)
 		extern bool mrGpuOn;
 		if (const char *m = getenv("FXON")) { unsigned v = (unsigned)strtoul(m, nullptr, 16); settings.FxSet |= (uint8_t)(v & 255); settings.FxVal |= (uint8_t)(v & 255); settings.FxSet2 |= (uint8_t)(v >> 8); settings.FxVal2 |= (uint8_t)(v >> 8); }

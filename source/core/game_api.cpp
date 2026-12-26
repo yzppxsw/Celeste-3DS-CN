@@ -2,6 +2,7 @@
 // (Split out of game.cpp; ported from the decompiled Celeste 1.4.0.0 like the rest.)
 #include "game_internal.h"
 void game_status(char *buf, size_t n) {
+	if (map.rooms.empty()) { snprintf(buf, n, "menu"); return; }
 	const Player &p = player;
 	static const char *stn[] = {"normal", "climb", "dash", "swim", "boost", "reddash", "squash", "launch", "pickup", "dream"};
 	auto st = [](int s) { return s == 19 ? "feather" : (s >= 0 && s <= 9) ? stn[s] : "?"; };
@@ -10,7 +11,7 @@ void game_status(char *buf, size_t n) {
 	         p.dead ? "dead" : st(p.state), p.onGround ? "gnd" : "air", p.dashes, p.stamina,
 	         tas.cursor, tas.active ? "" : " (off)", drawCalls, (int)p.hcR, (int)p.hcG, (int)p.hcB);
 }
-const char *game_room_name() { return map.rooms[curRoom].name.c_str(); }
+const char *game_room_name() { return map.rooms.empty() ? "" : map.rooms[curRoom].name.c_str(); }
 int game_room_index() { return curRoom; }
 bool game_player_dead() { return player.dead; }
 

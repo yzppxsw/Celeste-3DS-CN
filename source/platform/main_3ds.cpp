@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <string>
 #include <sys/stat.h>
 #include <dirent.h>
 #include "platform/platform.h"
@@ -221,6 +222,13 @@ static FILE *openAsset(const char *rel) {
 	if (FILE *f = fopen(p, "rb")) return f;
 	snprintf(p, sizeof p, "romfs:/%s", rel);
 	return fopen(p, "rb");
+}
+// Tex3DS streams compressed data in small chunks. Batch these into larger SD reads.
+// The FILE owns its buffer, so main-thread and background reads never share storage.
+static FILE *openTexture(const char *path) {
+	FILE *f = openAsset(path);
+	if (f) setvbuf(f, nullptr, _IOFBF, 32 * 1024);
+	return f;
 }
 // version.txt (written by tools/convert.py from tools/ASSET_FORMAT_VERSION) must exist and match the game's compiled-in ASSET_FORMAT_VERSION. The SD copy wins, as for every other asset.
 // A set without version.txt is from before the format was versioned (or half copied) and is refused, like atlas.bin / pagegroups.txt missing: loadPages needs both.
@@ -530,7 +538,7 @@ int plat_img_load(const char *name) {
 	int i = 0; while (i < IMG_MAX && imgUsed[i]) i++;
 	if (i == IMG_MAX) return -1;
 	char path[128]; snprintf(path, sizeof path, "gfx/%s.t3x", name);
-	FILE *f = openAsset(path); if (!f) return -1;
+	FILE *f = openTexture(path); if (!f) return -1;
 	Tex3DS_Texture t3x = Tex3DS_TextureImportStdio(f, &imgTex[i], nullptr, false);
 	fclose(f);
 	if (!t3x) return -1;
@@ -1400,7 +1408,7 @@ void plat3d_release() { // the Overworld ended: the mountain textures and meshes
 int plat3d_texture(const char *name) {
 	if (mtnTexCount >= 40) { plat_log("mtn tex %s: table full\n", name); return -1; }
 	char path[96]; snprintf(path, sizeof path, "gfx/%s.t3x", name);
-	FILE *f = openAsset(path);
+	FILE *f = openTexture(path);
 	if (!f) return -1;
 	Tex3DS_Texture t3x = Tex3DS_TextureImportStdio(f, &mtnTex[mtnTexCount], nullptr, false);
 	fclose(f);
@@ -1900,7 +1908,7 @@ void plat3d_end() {
 }
 
 static bool loadFontTex() {
-	FILE *f = openAsset("gfx/font.t3x");
+	FILE *f = openTexture("gfx/font.t3x");
 	if (!f) return false;
 	Tex3DS_Texture t3x = Tex3DS_TextureImportStdio(f, &fontTex, nullptr, false);
 	fclose(f);
@@ -1911,7 +1919,7 @@ static bool loadFontTex() {
 }
 
 static bool loadFontHiTex() {
-	FILE *f = openAsset("gfx/font_hi.t3x");
+	FILE *f = openTexture("gfx/font_hi.t3x");
 	if (!f) return false;
 	Tex3DS_Texture t3x = Tex3DS_TextureImportStdio(f, &fontHiTex, nullptr, false);
 	fclose(f);
@@ -1935,7 +1943,7 @@ static bool loadAtlasPage(int i, bool fatal = true) {
 	if (pageRes[i]) return true;
 	char path[64]; snprintf(path, sizeof path, "gfx/page%d.t3x", i);
 	for (int attempt = 0; attempt < 3; attempt++) {
-		FILE *f = openAsset(path);
+		FILE *f = openTexture(path);
 		if (!f) { gfxFail("%s is missing.", path); return false; }
 		Tex3DS_Texture t3x = Tex3DS_TextureImportStdio(f, &pages[i], nullptr, false);
 		fclose(f);
@@ -1977,7 +1985,7 @@ static bool pageWanted(int i, int phase) { // gameplay pages (group 2) are loade
 	return true;
 }
 // With -DPAGE_PREFETCH or -DWORKERS_CORE2 the background loader also carries gameplay pages. Everything that loads or frees pages first lets it finish and takes its pages over (pgDrain), so those paths see
-// the same state as without it: only the main thread allocates, frees and marks a page resident, and the loader writes only into a page that no draw can sample yet. Without the switches pgDrain does nothing.
+// the same state as without it: only the main thread allocates, frees and marks a page resident, and the loader writes only into a page that no draw can sample yet. The portrait loader also runs without those switches.
 static void pgDrain();
 static bool roomFallback() { // an import failed: when the map has room data it runs in room mode from now on (the pages its current room does not need are freed); false = nothing to gain
 	if (roomMode || pagePhase != 1 || pageMapIdx < 0) return false;
@@ -1997,7 +2005,7 @@ static inline double ms(u64 ticks) { return ticks * 1000.0 / SYSCLOCK_ARM11; }
 static bool pageDemandFailed[MAX_PAGES]; // pagesDemand: the on-demand load of this page failed since the last map start (not tried again every frame; cleared by plat_style_pages)
 static void pagesRelease(int phase) {
 	pgDrain();
-	if (phase == 1) styleFree();
+	styleFree(); // the title mountain never uses the previous chapter’s backgrounds
 	for (int i = 0; i < pageCount; i++) { pageWant[i] = false; if (!pageWanted(i, phase) && pageRes[i]) { C3D_TexDelete(&pages[i]); pageRes[i] = false; } }
 }
 static bool pgShare(int i); // -DWORKERS_CORE2 on a New 3DS: hand page i to the loader on the second core (false: load it here)
@@ -2021,36 +2029,36 @@ void plat_pages_phase(int phase) { // 0: Overworld (title, menus, chapter select
 }
 // Group 3 pages (dialogue portraits, tools/convert.py Packer.PAGE_GROUP) are never part of a phase: pagesDemand loads the page a portrait is drawn from, and the textbox calls this when it closes
 // Background load of the group 3 pages. libctru's linearAlloc is NOT thread safe (no locks in linear.o), so the main thread owns every allocation: the worker only does the SD read and
-// the LZ11 decompress (streamed from the file straight into the texture memory: no big staging buffer). Steps per page: HDR (worker: read the t3x header: size / format) ->
-// ALLOC (main: C3D_TexInit) -> DEC (worker: decompress into tex.data) -> DONE (main: flush, filter, resident). A page that is not ready when the textbox draws it stays undrawn (pagesDemand never
-// loads a page that is queued here), it is never loaded synchronously behind the box's opening frames. Any failure falls back to the synchronous pagesDemand path.
-enum { PG_NONE = 0, PG_HDRQ, PG_HDR, PG_ALLOC, PG_DECQ, PG_DEC, PG_DONE, PG_FAIL };
-static volatile int pgSt[MAX_PAGES]; static u16 pgW[MAX_PAGES], pgH[MAX_PAGES]; static u32 pgBytes[MAX_PAGES]; static bool pgAlloc[MAX_PAGES], pgNoAsync[MAX_PAGES];
-static double pgMsHdr[MAX_PAGES], pgMsDec[MAX_PAGES]; static u64 pgT0[MAX_PAGES];
+// the LZ11 decode. Format 6 gives us the width (1024) and pagegroups.txt gives us
+// the height, so allocate on the main thread and check the header on the worker.
+// One open per page, no second round trip through the frame loop to start decoding.
+enum { PG_NONE = 0, PG_DECQ, PG_DEC, PG_DONE, PG_FAIL };
+static volatile int pgSt[MAX_PAGES];
+static bool pgNoAsync[MAX_PAGES];
+static u64 pgT0[MAX_PAGES];
 static LightLock pgLock; static LightSemaphore pgSem; static Thread pgThread = nullptr; static bool pgInit = false; static int pgQ[64]; static unsigned pgHead = 0, pgTail = 0;
 static void pgPush(int i) { LightLock_Lock(&pgLock); pgQ[pgTail++ & 63] = i; LightLock_Unlock(&pgLock); LightSemaphore_Release(&pgSem, 1); }
 static bool pgHeader(FILE *f, int i) { // tex3ds header: u16 numSubTextures, u8 (w_log2-3 | (h_log2-3) << 3 | type << 6), u8 format, u8 mipmaps, 12 bytes per subtexture (stream at offset 17 for one), then the compressed data
 	u8 h[21]; if (!f || fread(h, 1, 21, f) != 21) return false;
 	unsigned ns = h[0] | (h[1] << 8), wl = h[2] & 7, hl = (h[2] >> 3) & 7; bool cube = (h[2] >> 6) & 1;
 	if (ns != 1 || cube || h[3] != 0 || h[4] != 0 || h[17] != 0x11) return false; // RGBA8, no mipmaps, one subtexture, LZ11 stream of exactly the texture
-	u32 sz = h[18] | (h[19] << 8) | (h[20] << 16); pgW[i] = (u16)(1u << (wl + 3)); pgH[i] = (u16)(1u << (hl + 3)); pgBytes[i] = (u32)pgW[i] * pgH[i] * 4;
-	return sz == pgBytes[i];
+	u32 sz = h[18] | (h[19] << 8) | (h[20] << 16);
+	return wl == 7 && (8 << hl) == pageH[i] && sz == 4096u * pageH[i];
 }
 static void pgWorker(void *) {
 	for (;;) {
 		LightSemaphore_Acquire(&pgSem, 1);
 		LightLock_Lock(&pgLock); int i = pgQ[pgHead++ & 63]; LightLock_Unlock(&pgLock);
 		if (i < 0) return;
-		u64 t = svcGetSystemTick(); char path[64]; snprintf(path, sizeof path, "gfx/page%d.t3x", i);
-		FILE *f = openAsset(path);
-		if (pgSt[i] == PG_HDRQ) {
-			pgSt[i] = PG_HDR; const bool ok = pgHeader(f, i);
-			if (f) fclose(f); pgMsHdr[i] = ms(svcGetSystemTick() - t); __dmb(); pgSt[i] = ok ? PG_ALLOC : PG_FAIL;
-		} else if (pgSt[i] == PG_DECQ) {
-			pgSt[i] = PG_DEC; bool ok = false;
-			if (f && fseek(f, 17, SEEK_SET) == 0) ok = decompress(pages[i].data, pgBytes[i], decompressCallback_Stdio, f, 0);
-			if (f) fclose(f); pgMsDec[i] = ms(svcGetSystemTick() - t); if (pgOnCore2 && ok) GSPGPU_FlushDataCache(pages[i].data, pgBytes[i]); __dmb(); pgSt[i] = ok ? PG_DONE : PG_FAIL;
-		} else if (f) fclose(f);
+		pgSt[i] = PG_DEC;
+		char path[64]; snprintf(path, sizeof path, "gfx/page%d.t3x", i);
+		FILE *f = openTexture(path);
+		const u32 bytes = 4096u * pageH[i];
+		bool ok = pgHeader(f, i) && fseek(f, 17, SEEK_SET) == 0 &&
+		          decompress(pages[i].data, bytes, decompressCallback_Stdio, f, 0);
+		if (f) fclose(f);
+		if (pgOnCore2 && ok) GSPGPU_FlushDataCache(pages[i].data, bytes);
+		__dmb(); pgSt[i] = ok ? PG_DONE : PG_FAIL;
 	}
 }
 static bool pgStart() { // the loader thread, made on first use; false: there is none (the synchronous paths do the work)
@@ -2061,33 +2069,30 @@ static bool pgStart() { // the loader thread, made on first use; false: there is
 	}
 	return pgThread != nullptr;
 }
-static void pgRequest(int page) { pgT0[page] = svcGetSystemTick(); pgSt[page] = PG_HDRQ; pgPush(page); }
+static bool pgRequest(int i) {
+	int h = pageH[i];
+	if (h < 8 || h > 1024 || (h & (h - 1)) || !C3D_TexInit(&pages[i], 1024, h, GPU_RGBA8)) return false;
+	pgT0[i] = svcGetSystemTick(); pgSt[i] = PG_DECQ; pgPush(i);
+	return true;
+}
 void plat_pages_prefetch(int page) { // a textbox opens: start loading the group 3 page its portrait art is on (no-op unless it is not resident and not queued)
 	if (pagePhase != 1 || page < 0 || page >= pageCount || pageGroup[page] != 3 || pageRes[page] || pgNoAsync[page] || pgSt[page] != PG_NONE) return;
 	if (!pgStart()) { pgNoAsync[page] = true; return; }
 	pgRequest(page);
 }
-static bool pgBusy(int i) { return pgSt[i] != PG_NONE && pgSt[i] != PG_FAIL; }
+static bool pgBusy(int i) { return pgSt[i] != PG_NONE; } // PG_FAIL owns its texture until pgPoll releases it
 static void pgPoll();
 static void pgDrain() { // every request is finished and taken over when this returns
-#if defined(PAGE_PREFETCH) || defined(WORKERS_CORE2)
 	if (!pgInit || !pgThread) return;
 	for (;;) { pgPoll(); bool busy = false; for (int i = 0; i < pageCount; i++) if (pgSt[i] != PG_NONE) busy = true; if (!busy) return; svcSleepThread(200000); }
-#endif
 }
-// -DWORKERS_CORE2: at a map start the loader on the second core takes every other page. The main thread reads the header and allocates (so the allocation order of the synchronous path is kept and the
-// loader can start at once); only the SD read and the decompression run there.
+// Keep at most one map-start read on the second core while the main thread loads the next page.
 static bool pgShare(int i) {
 #ifdef WORKERS_CORE2
 	if (!pgStart() || !pgOnCore2) return false;
 	pgPoll();
 	for (int k = 0; k < pageCount; k++) if (pgBusy(k)) return false; // still on the previous one
-	if (pgNoAsync[i] || pgSt[i] != PG_NONE) return false;
-	char path[64]; snprintf(path, sizeof path, "gfx/page%d.t3x", i);
-	FILE *f = openAsset(path); const bool ok = pgHeader(f, i); if (f) fclose(f);
-	if (!ok || !C3D_TexInit(&pages[i], pgW[i], pgH[i], GPU_RGBA8)) return false; // the synchronous path loads it (and trims the caches if memory is short)
-	pgAlloc[i] = true; pgT0[i] = svcGetSystemTick(); pgMsHdr[i] = 0; pgSt[i] = PG_DECQ; pgPush(i);
-	return true;
+	return !pgNoAsync[i] && pgRequest(i);
 #else
 	(void)i; return false;
 #endif
@@ -2122,30 +2127,26 @@ static void pgPoll() { // main thread, once a frame
 	if (!pgInit) return;
 	for (int i = 0; i < pageCount; i++) {
 		int st = pgSt[i]; __dmb(); // what the worker wrote before the state is read after it (it may run on another core)
-		if (st == PG_ALLOC) {
-			if (C3D_TexInit(&pages[i], pgW[i], pgH[i], GPU_RGBA8)) { pgAlloc[i] = true; pgSt[i] = PG_DECQ; pgPush(i); }
-			else { plat_log("page %d background load: C3D_TexInit(%ux%u) FAILED (linear free %uK), synchronous fallback\n", i, pgW[i], pgH[i], (unsigned)(linearSpaceFree() >> 10)); pgSt[i] = PG_FAIL; }
-		} else if (st == PG_DONE) {
-			C3D_TexFlush(&pages[i]); C3D_TexSetFilter(&pages[i], GPU_NEAREST, GPU_NEAREST); pageRes[i] = true; pgAlloc[i] = false; pgSt[i] = PG_NONE;
-			plat_log("page %d loaded in background: %uK, header %.1f ms + decompress %.1f ms on the worker, %.1f ms from request to resident\n", i, (unsigned)(pgBytes[i] >> 10), pgMsHdr[i], pgMsDec[i], ms(svcGetSystemTick() - pgT0[i]));
+		if (st == PG_DONE) {
+			C3D_TexFlush(&pages[i]); C3D_TexSetFilter(&pages[i], GPU_NEAREST, GPU_NEAREST); pageRes[i] = true; pgSt[i] = PG_NONE;
+			plat_log("page %d loaded in background in %.1f ms\n", i, ms(svcGetSystemTick() - pgT0[i]));
 		} else if (st == PG_FAIL) {
-			if (pgAlloc[i]) { C3D_TexDelete(&pages[i]); pgAlloc[i] = false; }
+			C3D_TexDelete(&pages[i]);
 			pgNoAsync[i] = true; pgSt[i] = PG_NONE; plat_log("page %d background load failed: synchronous fallback\n", i);
 		}
 	}
 }
 void plat_pages_portraits_release() {
 	for (int i = 0; i < pageCount; i++) if (pageGroup[i] == 3) {
-		while (pgSt[i] == PG_HDRQ || pgSt[i] == PG_HDR || pgSt[i] == PG_DECQ || pgSt[i] == PG_DEC) svcSleepThread(1000000); // the worker is on this page: wait (the box closed before its art was ready)
+		while (pgSt[i] == PG_DECQ || pgSt[i] == PG_DEC) svcSleepThread(1000000);
 		__dmb();
-		if (pgSt[i] == PG_ALLOC || pgSt[i] == PG_FAIL) { if (pgAlloc[i]) { C3D_TexDelete(&pages[i]); pgAlloc[i] = false; } pgSt[i] = PG_NONE; continue; }
-		if (pgSt[i] == PG_DONE) { C3D_TexDelete(&pages[i]); pgAlloc[i] = false; pgSt[i] = PG_NONE; continue; }
+		if (pgSt[i] != PG_NONE) { C3D_TexDelete(&pages[i]); pgSt[i] = PG_NONE; }
 		if (pageRes[i]) { C3D_TexDelete(&pages[i]); pageRes[i] = false; }
 		pageDemandFailed[i] = false; pgNoAsync[i] = false;
 	}
 }
 static bool pagesCommit(int phase);
-void plat_pages_map(int map) { pageMapIdx = map; pageRoom = -1; roomMode = false; }
+void plat_pages_map(int map) { pfCount = pfNext = 0; pageMapIdx = map; pageRoom = -1; roomMode = false; pagesPending = true; }
 void plat_pages_room(int room) { // a room is entered: in room mode swap the pages (free what the room does not need first: the heap fragments)
 	pageRoom = room;
 	if (!roomMode || pagePhase != 1) return;
@@ -2211,12 +2212,7 @@ static bool loadPages() {
 		snprintf(msg, sizeof msg, "pagegroups.txt lists %d of the atlas's\n%d pages.\nMake the game files again with the\nSD card maker.", rows, np);
 		assetError = msg; return false;
 	}
-	for (int i = 0; i < np; i++) {
-		char path[64]; snprintf(path, sizeof path, "gfx/page%d.t3x", i);
-		FILE *f = openAsset(path);
-		if (!f) { snprintf(msg, sizeof msg, "%s is missing.\nMake the game files again with the\nSD card maker.", path); assetError = msg; return false; }
-		fclose(f);
-	}
+	// loadAtlasPage reports missing pages when first needed. Avoid reopening every atlas file just to probe it at boot.
 	if (FILE *rf = openAsset("roomres.txt")) { // optional: per page "<map>:<hex room mask>" entries
 		char line[1024]; int row = 0;
 		while (row < np && fgets(line, sizeof line, rf)) {
@@ -2242,14 +2238,17 @@ static bool loadPages() {
 	return pageCount > 0;
 }
 
+static std::string styleKey;
 static void styleFree() {
+	styleKey.clear();
 	for (int i = 0; i < styCount; i++) { C3D_TexDelete(&pages[pageCount + i]); pageRes[pageCount + i] = false; }
 	styCount = 0; pageLimit = pageCount;
 }
 static int styleLoad(const char *key, int count);
 int plat_style_pages(const char *key, int count) { // every map start (styleground.cpp, "none" for a map without style pages)
 	memset(pageDemandFailed, 0, sizeof pageDemandFailed);
-	int r = styleLoad(key, count);
+	int r = (count > 0 && count == styCount && styleKey == key) ? pageCount : styleLoad(key, count);
+	if (r >= 0) styleKey = key;
 	if (pagePhase == 1 && pageMapIdx >= 0 && !roomMode) { // room mode only for a map whose pages do not fit the free linear heap (nothing changes where they fit: the New 3DS)
 		u32 need = 0; bool any = false;
 		for (int i = 0; i < pageCount; i++) if (pageGroup[i] == 2 && !pageRes[i] && pageWanted(i, 1)) { need += 1024u * 4u * (pageH[i] > 0 ? pageH[i] : 1024); bool w; if (pageRoomSel(i, &w)) any = true; }
@@ -2265,7 +2264,7 @@ static int styleLoad(const char *key, int count) { // -1 = failed (recorded in g
 		char path[96]; snprintf(path, sizeof path, "gfx/sty_%s_%d.t3x", key, k);
 		bool ok = false;
 		for (int attempt = 0; attempt < 3 && !ok; attempt++) {
-			FILE *f = openAsset(path);
+			FILE *f = openTexture(path);
 			if (!f) { gfxFail("%s is missing.", path); styleFree(); return -1; }
 			Tex3DS_Texture t3x = Tex3DS_TextureImportStdio(f, &pages[pageCount + k], nullptr, false);
 			fclose(f);
@@ -2615,7 +2614,7 @@ int main() {
 	hwtStart();
 #endif
 
-	bool ok = checkAssets() && loadPages() && game_init();
+	bool ok = checkAssets() && loadPages() && game_init(false);
 #ifdef CELESTE_DEBUG
 	printf("game_init: ok=%d font=%s\n", ok ? 1 : 0, fontOk ? "OK" : "MISSING");
 #endif
@@ -2899,7 +2898,7 @@ int main() {
 	for (int i = 0; i < pageCount + styCount; i++) if (pageRes[i]) C3D_TexDelete(&pages[i]);
 	if (fontOk) C3D_TexDelete(&fontTex);
 	if (fontHiOk) C3D_TexDelete(&fontHiTex);
-	if (g_gfxError[0]) fatalConsole(top, bottom, "The game stopped: not enough memory.", g_gfxError, false); // after the textures are released
+	if (g_gfxError[0]) fatalConsole(top, bottom, "The game stopped loading graphics.", g_gfxError, false); // after the textures are released
 	if (top) C3D_RenderTargetDelete(top);
 	plat_snd_exit(); C2D_Fini(); C3D_Fini(); gfxExit(); romfsExit();
 #ifdef CELESTE_REMOTE

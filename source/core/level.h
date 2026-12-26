@@ -19,7 +19,7 @@ void levelScenePersistClear();
 void startMap(int idx, const char *room = nullptr);
 void game_set_start(int mapIdx, const char *room);
 struct LevelTransition {
-	bool active = false; int oldDashBlocks = 0;
+	bool active = false; int oldDashBlocks = 0, blockedFrames = 0;
 	int toX, toY; float camFromX, camFromY, camToX, camToY, at; bool started; int dx, dy; bool needTarget;
 	float lightStart, lightEnd; bool lightWait, preWait, postWait;
 };

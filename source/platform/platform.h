@@ -254,7 +254,7 @@ void plat_rt_desat(int src, float k);
 bool plat_rt_grade_lut(int src, const float *rawP, const float *rawM);
 
 // game.cpp
-bool game_init();
+bool game_init(bool startLevel = true);
 void game_update(const Input &in);
 void game_render();
 // Per-eye shift in 400-pixel screen units at full depth. Gameplay and HUD stay at convergence.

@@ -354,12 +354,13 @@ static const float BT_X = 50, BT_Y = 196, BT_W = 220, BT_H = 36;
 static bool btTouching = false;
 static bool touchRetryAllowed() {
 	return !tas.active && uiMode == UI_PLAY && !pauseMenu.on && pauseMenu.skipCount < 0 && pauseMenu.resumeLeft <= 0 && !player.dead && !sess.completed && wipeInLeft <= 0 && lvlWipes.empty() && csWipeLeft <= 0 && !trans.active &&
-	       !cutsceneAvailable() && levelCanRetry && !levelPauseLock && player.canRetry() && !levelFrozen && cassHold == 0 && freezeTimer <= 0 && !completeWipe;
+	       !cutsceneAvailable() && levelCanRetry && !levelPauseLock && player.canRetry() && !levelFrozen && cassHold == 0 && !completeWipe;
 }
 void touchUpdate(const Input &live) {
 	bool inside = live.touchX >= BT_X && live.touchX < BT_X + BT_W && live.touchY >= BT_Y && live.touchY < BT_Y + BT_H;
 	btTouching = live.touchHeld && inside;
-	if (live.touchDown && inside && touchRetryAllowed()) { // the pause menu's Retry: Engine.TimeRate = 1 ... Die(Vector2.Zero, evenIfInvincible: true)
+	// Dash hit-stop blocks input briefly, but should not dim the button or invalidate the whole HUD.
+	if (live.touchDown && inside && freezeTimer <= 0 && touchRetryAllowed()) { // the pause menu's Retry: Engine.TimeRate = 1 ... Die(Vector2.Zero, evenIfInvincible: true)
 		Audio::Play("event:/ui/main/button_select", 0.f, 0.f);
 		game_log("retry (touch)"); player.die("retry", false, 0.f, 0.f, true, true);
 	}

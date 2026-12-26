@@ -63,12 +63,11 @@ struct BackdropMissing : Backdrop { // a backdrop type the port does not draw ye
 void styleLoad(const char *mapName) {
 	styBg.clear(); styFg.clear(); styBgColor = 0x000000FF;
 	if (atlasSubCount && subs.size() > atlasSubCount) subs.resize(atlasSubCount);
-	plat_style_pages("none", 0);
 	size_t n = 0; char fn[96]; snprintf(fn, sizeof fn, "%s.sty", mapName);
 	uint8_t *d = plat_load(fn, &n);
-	if (!d) { plat_log("style: %s missing\n", fn); return; }
+	if (!d) { plat_style_pages("none", 0); plat_log("style: %s missing\n", fn); return; }
 	std::string text((const char *)d, n); free(d);
-	std::vector<std::string> subName; int styBase = -1;
+	std::vector<std::string> subName; int styBase = -1; bool hasPages = false;
 	size_t pos = 0;
 	while (pos < text.size()) {
 		size_t e = text.find('\n', pos); if (e == std::string::npos) e = text.size();
@@ -77,7 +76,7 @@ void styleLoad(const char *mapName) {
 		while (i <= line.size()) { size_t j = line.find('\t', i); if (j == std::string::npos) j = line.size(); f.push_back(line.substr(i, j - i)); i = j + 1; }
 		if (f.empty() || f[0].empty()) continue;
 		if (f[0] == "C" && f.size() > 1) styBgColor = styHex(f[1]);
-		else if (f[0] == "P" && f.size() > 2) { int pc = atoi(f[2].c_str()); if (pc > 0) styBase = plat_style_pages(f[1].c_str(), pc); else styBase = 0; }
+		else if (f[0] == "P" && f.size() > 2) { hasPages = true; int pc = atoi(f[2].c_str()); styBase = plat_style_pages(f[1].c_str(), pc); }
 		else if (f[0] == "T" && f.size() > 10) {
 			Sub s; s.name = f[1]; s.page = (styBase >= 0 ? styBase : 1 << 20) + atoi(f[2].c_str());
 			s.x = atoi(f[3].c_str()); s.y = atoi(f[4].c_str()); s.tw = atoi(f[5].c_str()); s.th = atoi(f[6].c_str());
@@ -107,5 +106,7 @@ void styleLoad(const char *mapName) {
 			b->renderer = f[0] == "B" ? &styBg : &styFg;
 		}
 	}
+	// Only commit the atlas after the large background textures have had first choice of contiguous memory.
+	if (!hasPages) plat_style_pages("none", 0);
 }
 void styleUpdate() { styBg.update(); styFg.update(); }

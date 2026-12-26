@@ -4,7 +4,7 @@
 #include "game_internal.h"
 static int spStage = 0; static float spT = 0.f, spAlpha = 0.f; static bool spSkipped = false, spOut = false; static GuiTex spTex[2];
 void splashBegin() {
-	plat_pages_phase(0); // the Overworld page group (ovr/ images) is released by the map start in game_init: bring it back before the first frame
+	plat_pages_phase(0); // use the Overworld pages already loaded at boot
 	uiMode = UI_SPLASH; spStage = 0; spT = 0.f; spAlpha = 0.f; spSkipped = false; spOut = false;
 	spTex[0].load("ovr/presentedby", 0, 0); spTex[1].load("ovr/gameby", 0, 0);
 	if (spTex[0].sub < 0 && spTex[1].sub < 0) overworldBegin(0, false); // the images are not in this asset set: straight to the title

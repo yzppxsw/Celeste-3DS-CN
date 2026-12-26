@@ -166,6 +166,8 @@ static void mapPrewarm() {
 
 void startMap(int idx, const char *room) {
 	if (idx == 0) assists().DashMode = 0; // LevelLoader: Session.Area.ID == 0 -> Assists.DashMode = Normal
+	// The outgoing scene can end during a frozen effect. Its routines no longer run to release these locks.
+	levelFrozen = false; cassHold = 0; timeRate = 1.f;
 	levelScenePersistClear(); // a new Level: the previous scene's PrologueEndingText / HiresSnow / MiniTextbox are gone
 	audioNewSession(); // Level.Begin: a new Session starts from AreaData's AudioState
 	mapIndex = idx; coreMode = sessCoreMode = (mapNames[idx][0] == '9') ? 1 : 0; // AreaData.CoreMode of Core is Hot
@@ -242,27 +244,39 @@ static void transitionComputeTarget() { // Level.TransitionRoutine's first step:
 	Player &p = player;
 	const Room &r = map.rooms[curRoom];
 	int dx = trans.dx, dy = trans.dy;
-	float padX = dx * 4.0f, padY = dy * (dy > 0 ? 12.0f : 4.0f);
-	float l = r.left() + fmaxf(padX, 0), rr = r.right() - fmaxf(-padX, 0);
-	float t = r.top() + fmaxf(padY, 0), b = r.bottom() - fmaxf(-padY, 0);
-	int tx = p.x, ty = p.y;
-	if (dx != 0) while (ty >= r.bottom()) ty--;
-	for (int guard = 0; guard < 4096 && !(tx >= l && ty >= t && tx < rr && ty < b); guard++) { tx += dx; ty += dy; }
+	// Nearest point in the padded room, with exclusive right/bottom bounds. A diagonal
+	// corner entry can start outside the perpendicular axis: marching along dx/dy
+	// alone then never enters the room and used to send the player 4096 pixels away.
+	int tx = std::clamp(p.x, r.left() + (dx > 0 ? 4 : 0), r.right() - 1 - (dx < 0 ? 4 : 0));
+	int ty = std::clamp(p.y, r.top() + (dy > 0 ? 12 : 0), r.bottom() - 1 - (dy < 0 ? 4 : 0));
 	trans.toX = tx; trans.toY = ty;
 	for (Ent &e : ents) if (e.type == E_WINDTRIGGER && overlap(tx - 4, ty - 11, tx + 4, ty, e.x, e.y, e.x + e.w, e.y + e.h)) { windPending = e.d.flags; break; }
 	camLockOverrideStore = CamLockState{CLM_None, camUpwardMaxY, CamLocker()}; camLockOverride = &camLockOverrideStore; // TransitionRoutine: LoadLevel(Transition) already reset CameraLockMode to None; the new room's CameraLockers are Added by the next UpdateLists, after this target is computed
 	cameraFullTargetAt(tx, ty, &trans.camToX, &trans.camToY); // Level.GetFullCameraTargetAt(player, playerTo)
 	camLockOverride = nullptr; camUpwardMaxY = camLockOverrideStore.upMax; // CameraUpwardMaxY is a Level field: the BoostSequence term writes it
-	trans.needTarget = false;
+	trans.blockedFrames = 0; trans.needTarget = false;
 }
 
 // Player.TransitionTo: move towards the target at 60px/s; true once there
 static bool playerTransitionTo() {
 	Player &p = player;
 	float ex = p.x + p.remX, ey = p.y + p.remY;
-	p.moveH(approach(ex, (float)trans.toX, 60 * DT) - ex, false);
+	int x = p.x, y = p.y;
+	bool blocked = p.moveH(approach(ex, (float)trans.toX, 60 * DT) - ex, false);
 	ey = p.y + p.remY;
-	p.moveV(approach(ey, (float)trans.toY, 60 * DT) - ey, false);
+	blocked |= p.moveV(approach(ey, (float)trans.toY, 60 * DT) - ey, false);
+	// A solid can cover the door after the new room loads. Wait for moving solids;
+	// only recover after the camera finishes and collisions stop all progress for 15 ticks.
+	if (trans.at < 1 || !blocked || x != p.x || y != p.y) trans.blockedFrames = 0;
+	else if (++trans.blockedFrames == 15) {
+		const Room &r = map.rooms[curRoom];
+		if (x < r.left() || x >= r.right() || y < r.top() || y >= r.bottom() || p.collideAt(x, y)) {
+			int sx, sy;
+			if (nearestSpawn(r, trans.toX, trans.toY, &sx, &sy) && !p.collideAt(sx, sy)) { p.x = sx; p.y = sy; }
+		}
+		plat_log("blocked transition in %s at %d,%d, recovered at %d,%d\n", r.name.c_str(), x, y, p.x, p.y);
+		trans.toX = p.x; trans.toY = p.y;
+	}
 	p.updateHair();
 	playerCarry();
 	if (p.x == trans.toX && p.y == trans.toY) {
@@ -378,7 +392,7 @@ void enforceBounds() {
 	else if (p.top() > r.bottom() + 4) p.die("fell", false);
 }
 
-bool game_init() {
+bool game_init(bool startLevel) {
 	registerGameHooks();
 	Audio::Init(); Audio::SetCamera(&camX, &camY); Audio::SetMirrorFlag(&assists().MirrorMode);
 	if (!loadAtlas()) return false;
@@ -387,6 +401,7 @@ bool game_init() {
 	loadFont();
 	loadSpriteBank();
 	saveBoot(); // savefile.cpp: load-on-boot (slot 1); the file select screen loads the other slots
+	if (!startLevel) return true; // title boot: the selected chapter is loaded by beginChapterNow
 	startMap(startMapIdx, startRoom.c_str());
 	return !map.rooms.empty();
 }
