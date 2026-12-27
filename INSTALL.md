@@ -1,47 +1,219 @@
-# 蔚蓝 3DS 中文版安装指南
+# 蔚蓝 3DS 中文版安装、升级与源码构建
 
-**V3.3 · Build 10**　　中文版维护与打包 **yzppx**
+**V3.3 · Build 10**　中文版维护与打包 **yzppx**
 
-先将安装包完整解压到电脑。掌机需要能运行 FBI 或 Homebrew Launcher。更新前请将卡上整个 `/3ds/celeste3ds/` 目录备份到电脑，尤其是 `save*.bin` 及其备份。请勿删除旧程序或格式化 SD 卡。
+[下载 Build 10 安装包](https://github.com/yzppxsw/Celeste-3DS-CN/releases/download/v3.3.0-build.10/Celeste-3DS-V3.3-SD-root.zip) · [全部发布文件](https://github.com/yzppxsw/Celeste-3DS-CN/releases/tag/v3.3.0-build.10) · [反馈问题](https://github.com/yzppxsw/Celeste-3DS-CN/issues)
 
-## V3.3 更新内容
+普通玩家下载 **Celeste-3DS-V3.3-SD-root.zip** 即可。包里已有 CIA、3DSX 和中文生成工具。第一次玩还要从自己的 Steam PC 版生成关卡、图像、音频和中文文件，无需编译程序。
 
-Build 10 将音乐补充移到独立线程，优先读取配乐并使用三缓冲，减少复活和切换房间时的音乐卡顿。Build 9 修复了 Build 8 进入游戏后选档页面不显示的问题。本版减少了菜单文字绘制与选项页首次读取文件的停顿，为音效保留独立声道，并让 New 3DS 的音频读取线程使用第二应用核心。电脑端已抽测，真机帧率与听感仍以实机为准。
+| 你的情况 | 从哪里开始 |
+| --- | --- |
+| 原来能用中文玩，想保留进度升级 | [A　升级旧版](#upgrade) |
+| 第一次安装，或只有 Steam 版 | [B　生成基础资源](#assets) → [C　生成中文](#chinese) → [D　安装程序](#install) |
+| 已有上游格式 6 资源，想换中文版 | 先备份，再从 [C　生成中文](#chinese) 开始 |
+| 想修改代码，自己生成 CIA 或 3DSX | [F　源码构建](#build) |
+| 启动报错、没中文、没声音或找不到存档 | [G　排查问题](#help) |
 
-## 已安装格式 6 中文资源
+## 准备工作
 
-保留卡上格式 6 的资源、中文文件及存档，直接跳到第 3 步。卡上已有上游格式 6 数据但缺少中文时，从第 2 步开始。
+- 掌机需能使用 FBI 或 Homebrew Launcher，任选一种启动方式。电脑需能读写掌机 SD 卡。操作前关闭游戏，关机后取卡。
+- 下文用 `F:\` 举例，请换成自己的盘符。打开盘符后直接看到 `Nintendo 3DS`、`3ds` 等文件夹的这一层就是**卡根目录**。不要把游戏装进 `Nintendo 3DS` 里面。
+- 在电脑上新建空文件夹，例如 `C:\Celeste3DS\Build10`，把下载的 ZIP **完整解压**进去。确认能同时看到 `Chinese.cmd`、`tools`、`3ds`、`CIAS`。不要在压缩软件里直接双击脚本。
+- 卡上已有游戏时，先将整个 `F:\3ds\celeste3ds\` 复制到电脑的独立备份目录，确认 `save*.bin` 和已有的 `.bak` 都在。另存旧版安装包以便回退。合并目录时保留原有文件，无需格式化卡或卸载旧版。
 
-整合包里的程序不含游戏本体。首次安装前，先用自己的 Steam Celeste 生成格式 6 游戏资源，再生成中文文件。
+<a id="upgrade"></a>
+## A　升级旧版，保留存档
 
-## 1　首次安装，生成基础资源
+1. 用记事本打开卡上的 `3ds/celeste3ds/version.txt`。**内容为 6** 表示资源格式匹配。Build 10 是程序版本，文件里仍然应该写 6。
+2. 若旧版中文、音乐都正常，直接按下表更新你使用的入口。**无需重新转换资源、安装 Python 或运行 Chinese.cmd**。若两种入口都用，就更新两行。
+3. 如果文件缺失，先检查是否多套了一层目录。确认资源不完整或格式不匹配时，保留备份并按 [B](#assets) 重新准备匹配资源。只有中文缺失时从 [C](#chinese) 开始。
 
-1. 准备自己的 Steam PC 版 Celeste。打开 Steam 库，右击游戏，选择「管理 → 浏览本地文件」。
-2. 用电脑浏览器打开上游 [SD Card Maker](https://nattensmadrigal.codeberg.page/madeleine-3ds/)。确认页面标明 **asset format 6**。选择游戏目录，按需勾选音频，点击 **Make the SD card zip**。保持页面打开直至完成。页面推荐的 CIA 是上游版本，请使用本安装包内的程序。
-3. 将生成的资源 ZIP 解压到 SD 卡根目录。确认 `/3ds/celeste3ds/` 内有 `atlas.bin`、地图、`gfx/` 和内容为 6 的 `version.txt`。若转换器已更新为其他格式，请停止并使用匹配版本，手改版本号会造成数据不兼容。
+| 启动方式 | 从解压目录复制 | 放到卡上 | 插回掌机后 |
+| --- | --- | --- | --- |
+| HOME 菜单图标 | `CIAS/celeste3ds.cia` | `F:\CIAS\celeste3ds.cia` | **必须用 FBI 再安装一次**，详见 [D](#install) |
+| Homebrew Launcher | `3ds/celeste3ds/celeste3ds.3dsx` | `F:\3ds\celeste3ds\celeste3ds.3dsx` | 覆盖同名文件后从 HBL 启动 |
 
-## 2　从自己的 Steam 版生成简体中文资源
+**升级后先检查选档页。** 确认原来的档位、章节和进度还在，再进熟悉的房间试一次冲刺和死亡复活。若看不到旧档，先退出，不要新建同名档，按 [G](#help) 检查路径。
 
-在 Windows 电脑安装 64 位 Python 3.10 至 3.13，安装时勾选加入 PATH。双击安装包中的 `Chinese.cmd`，首次运行会在本目录创建虚拟环境并联网安装 NumPy 和 Pillow。弹窗中选择原版 Celeste 或 Content 文件夹。生成过程只在电脑本地读取游戏文件。
+<a id="assets"></a>
+## B　第一次安装，生成基础资源
 
-成功后，安装包的 `SD/3ds/celeste3ds/` 中会新增 `font.bin`、`font_hi.bin`、`gfx/font_hi.t3x`、`dialog_schinese.txt`。四个文件需要一起复制。先完成基础资源转换，再合并中文文件。
+1. 在电脑 Steam 库中右击 Celeste → 管理 → 浏览本地文件。打开的游戏目录下应有 `Content`，里面能找到 `Dialog` 和 `Graphics`。记下这个位置，下一节还要用。
+2. 用电脑上的 Chrome、Edge 或 Firefox 打开上游 [SD Card Maker](https://nattensmadrigal.codeberg.page/madeleine-3ds/)。在 **Your Celeste folder** 选择刚才的 `Celeste` 或 `Content` 文件夹。不要选择 SD 卡或下载的 3DS 安装包。
+3. 想要音乐和音效就勾选 **Include audio**。音频会额外占用约 650 MB，转换时间也更长。需要卡带曲目和试听时，可按上游页面的可选步骤下载辅助工具，在 Windows 运行 `make_renders.cmd`，选择自己的游戏目录，再让页面读取生成的 `celeste-audio-renders`。
+4. 点击 **Make the SD card zip**，保持网页打开直到下载完成。把生成的资源 ZIP 解压到电脑上另一个空目录，例如 `C:\Celeste3DS\Assets`。上游页面提供的安装二维码对应上游程序，中文版请用本项目的 Build 10。
+5. 先打开解压出的 `3ds/celeste3ds/version.txt`，确认是 **6**。若上游已改用其他格式，请使用与该格式匹配的程序，或找能生成格式 6 的转换器。手改数字不会转换数据。
+6. 把资源目录中的 `3ds` 合并到卡根目录。确认卡上 `3ds/celeste3ds/` 里有 `atlas.bin`、`pagegroups.txt`、地图和 `gfx/`。选了音频还应有 `audio/`。接着生成中文，最后再复制中文版程序。
 
-也可在已安装 NumPy 和 Pillow 的 Python 环境中运行 `python tools/chinese.py "游戏目录路径"`。
+<a id="chinese"></a>
+## C　生成简体中文文件
 
-## 3　复制与启动
+1. Windows 推荐使用 64 位 Python 3.10–3.13，安装时勾选将 Python 加入 PATH。新开命令提示符，运行 `python --version`，确认能看到版本号。
+2. 回到 **Build10 安装包解压目录**，双击 `Chinese.cmd`。首次运行会在旁边创建 `.venv` 并联网安装 NumPy、Pillow。保持窗口打开。
+3. 弹出选择框后，选 Steam 的 `Celeste` 或 `Content` 文件夹。看到“中文资源已生成”后，打开 **Chinese.cmd 旁边新出现的** `SD/3ds/celeste3ds/`，确认以下四个文件齐全。
 
-根目录包和个人包请把解压出的 **3ds 和 CIAS** 合并到卡根目录。分享包请复制 **SD 里面的 3ds 和 CIAS**。首次生成中文文件后，还要把 SD 里的 3ds 合并到卡根目录。允许替换同名程序及本次生成的字库和对话文件。不要把 SD 文件夹本身套到卡根目录下。安全弹出并插回掌机。
+```text
+SD/3ds/celeste3ds/
+├── font.bin
+├── font_hi.bin
+├── dialog_schinese.txt
+└── gfx/
+    └── font_hi.t3x
+```
 
-- **HOME 菜单**　打开 FBI，依次选择 SD → CIAS → celeste3ds.cia → Install CIA。完成后回到 HOME 菜单，选择草莓图标。旧版直接覆盖安装即可。仅复制 CIA 文件不会更新 HOME 菜单中的程序。
-- **Homebrew Launcher**　启动 `/3ds/celeste3ds/celeste3ds.3dsx` 即可，无需安装 CIA。两种入口共用资源和存档。
-- **声音**　确认已生成音频数据，并使用本机导出的 `/3ds/dspfirm.cdc`。缺少音频或 DSP 固件可能静音。
+4. 打开这个 `SD` 文件夹，把里面的 **3ds** 合并到卡根目录，允许覆盖同名字库和对话。最终应看到 `F:\3ds\celeste3ds\font.bin`。若看到 `F:\SD\3ds\…`，就多套了一层。
+5. 继续 [D](#install)。若以后重新生成并覆盖了基础资源，最后再合并一次中文文件。
 
-## 4　首次运行
+<details>
+<summary>没有弹出选择框，或想用命令行生成</summary>
 
-在 Options → Language 中选择简体中文。A 或 X 跳跃，B 或 Y 冲刺，L 或 R 抓墙，部分动作随剧情解锁。
+在含有 Chinese.cmd 的目录打开终端，把最后一行的路径换成自己的 Steam 安装路径。脚本会把结果写到与双击方式相同的位置。
 
-从标题画面开始慢慢推高 3D 滑杆，观察菜单、章节地图、暂停、结算和关卡。滑杆归零即可关闭，下屏和 2DS 系列保持 2D。若出现重影或帧率不稳，先把滑杆拉回零位。
+```bat
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install "numpy>=1.24,<3" "Pillow>=10,<13"
+.venv\Scripts\python.exe tools\chinese.py "D:\SteamLibrary\steamapps\common\Celeste"
+```
 
-若音乐仍卡顿，可在正常退出后查看 /3ds/celeste3ds/audio-stream.log 中的读取错误、缓冲耗尽次数及最长读取时间。中文缺字时请重新执行第 2 步，检查四个文件是否复制完整。启动时报告资源版本不匹配，请检查目录层级及资源格式。需要回退时可重装原版本程序，保留最新存档。
+Linux 或 WSL 可在解压目录执行以下命令。示例使用 WSL 中挂载的 D 盘。
 
-[项目与源码](https://github.com/yzppxsw/Celeste-3DS-CN) · 基于 [Madeleine 3DS](https://codeberg.org/NattensMadrigal/madeleine-3ds) · AGPL-3.0
+```bash
+python3 -m venv .venv-linux
+.venv-linux/bin/python -m pip install 'numpy>=1.24,<3' 'Pillow>=10,<13'
+.venv-linux/bin/python tools/chinese.py "/mnt/d/SteamLibrary/steamapps/common/Celeste"
+```
+
+</details>
+
+<a id="install"></a>
+## D　复制程序并启动
+
+**首次安装按基础资源 → 中文 → 程序的顺序合并。** 公开根目录包请复制与 `Chinese.cmd` 同级的 `CIAS` 和 `3ds`。如果拿到的是 `-Share.zip` 分享包，程序在 `SD` 里面，复制里面的 `CIAS` 和 `3ds`。只使用一个入口也可以按 [A 的表格](#upgrade) 单独复制。源码、说明、工具和虚拟环境留在电脑上。
+
+以下示例包含两个入口、中文和音频，只列出检查时最有用的文件。
+
+```text
+F:\
+├── CIAS/
+│   └── celeste3ds.cia
+└── 3ds/
+    ├── dspfirm.cdc
+    └── celeste3ds/
+        ├── celeste3ds.3dsx
+        ├── version.txt
+        ├── atlas.bin
+        ├── pagegroups.txt
+        ├── 1-ForsakenCity.map
+        ├── font.bin
+        ├── font_hi.bin
+        ├── dialog_schinese.txt
+        ├── gfx/
+        │   └── font_hi.t3x
+        └── audio/
+            ├── music.idx
+            ├── music.pack
+            ├── sfx.idx
+            └── sfx.pack
+```
+
+**声音需要两部分。** 除了转换出的音频文件，还需要本机的 DSP 固件。若卡上已有 `3ds/dspfirm.cdc` 就保留。若缺少，可按[上游声音说明](https://nattensmadrigal.codeberg.page/madeleine-3ds/)用 DSP1 在自己的掌机上导出一次。它与 `celeste3ds` 文件夹同级。
+
+安全弹出 SD 卡，插回关机的掌机，再开机。选择以下任一入口。
+
+### HOME 菜单用户
+
+1. 打开 FBI → SD → CIAS → `celeste3ds.cia`。
+2. 选择 **Install CIA**，确认并等待安装成功。升级也要执行这一步。只复制 CIA 时，HOME 菜单仍会启动原来安装的程序。
+3. 退出 FBI，回到 HOME 菜单。若显示礼物盒，先拆开，再启动草莓图标。
+
+### Homebrew Launcher 用户
+
+打开 Homebrew Launcher，找到 Celeste 并启动。这个入口使用卡上的 `celeste3ds.3dsx`，无需安装 CIA。两个入口共用同一套资源和存档，更新其中一个入口不会自动更新另一个。
+
+<a id="play"></a>
+## E　第一次进游戏
+
+在标题菜单进入 **Options → Language → 简体中文**。返回菜单后进入“攀登”，选择存档，进入第一章。看到中文界面、下屏地图和重试按钮后，试一下跳跃、冲刺和重试。
+
+| 操作 | 按键 |
+| --- | --- |
+| 跳跃 | A 或 X |
+| 冲刺 | B 或 Y |
+| 抓墙 | 按住 L 或 R |
+
+部分动作随剧情解锁。支持立体显示的机型可以从零位慢慢推高 3D 滑杆。下屏和 2DS 系列保持 2D。
+
+<a id="build"></a>
+## F　第一次从源码构建 CIA 和 3DSX
+
+只想玩游戏可以跳过本节。这里编译的是程序，运行时仍需卡上的格式 6 数据。已有可用资源时，编译完成后直接按 [A](#upgrade) 更新即可。
+
+### 1. 准备开发环境
+
+在 Linux 或 WSL 的 Bash 终端操作。安装 Git、GNU Make、Python 3，按 [devkitPro 安装说明](https://devkitpro.org/wiki/Getting_Started) 配置 3DS 开发环境，需包含 devkitARM、libctru、citro2d、citro3d、tex3ds 和 3dsxtool。完整打包还需可在同一终端运行的 bannertool 和 makerom。下方示例假设安装在 `/opt/devkitpro`，其他位置请改第一行。
+
+```bash
+export DEVKITPRO=/opt/devkitpro
+export DEVKITARM="$DEVKITPRO/devkitARM"
+export PATH="$DEVKITPRO/tools/bin:$DEVKITARM/bin:$PATH"
+for tool in git make python3 arm-none-eabi-g++ tex3ds 3dsxtool bannertool makerom; do
+  command -v "$tool" || echo "缺少 $tool"
+done
+ls "$DEVKITARM/3ds_rules" "$DEVKITPRO/libctru/include/3ds.h"
+```
+
+每个工具都应打印可执行文件路径。若只有 Windows 版打包工具，WSL 中的脚本未必能直接找到它们。可以先按第 3 步生成 3DSX，或配置能从 Bash 调用的打包工具后再生成 CIA。
+
+### 2. 取固定版本源码
+
+下面的命令会把 Build 10 标签检出到新的目录。建议使用 Linux 家目录，避免路径空格和 Windows 换行符影响 Makefile。
+
+```bash
+cd ~
+git clone --branch v3.3.0-build.10 --depth 1 https://github.com/yzppxsw/Celeste-3DS-CN.git celeste-build10
+cd celeste-build10
+cat tools/ASSET_FORMAT_VERSION
+ls Makefile packaging/build.sh source/modules.txt
+```
+
+也可以下载 [Build 10 源码 ZIP](https://github.com/yzppxsw/Celeste-3DS-CN/releases/download/v3.3.0-build.10/Celeste-3DS-CN-V3.3-source.zip)，解压后进入含有 `Makefile` 的目录，跳过克隆。资源版本应显示 `6`。
+
+### 3. 选择构建方式
+
+**同时生成 CIA 和 3DSX**，在源码根目录执行项目脚本。
+
+```bash
+bash packaging/build.sh
+ls -lh out/celeste3ds.cia out/celeste3ds.3dsx
+```
+
+脚本依次编译程序、生成图标和横幅、封装两个入口。只有 ELF 或只有 3DSX 时，CIA 打包还没完成。将 `out/celeste3ds.cia` 放进卡上 `CIAS/`，将 `out/celeste3ds.3dsx` 放进 `3ds/celeste3ds/`，然后按 [D](#install) 启动。
+
+**只生成 3DSX**，可直接执行脚本里的 Make 步骤，跳过 bannertool 和 makerom。此时产物在源码根目录。
+
+```bash
+make -j4 JUMBO=1 ROMFS= EXTRA="-DPORT_BUILD=10 -DNO_TEST_SHORTCUTS" \
+  ICON=packaging/icon.png APP_TITLE=Celeste APP_DESCRIPTION="Celeste 3DS CN V3.3" APP_AUTHOR=yzppx
+ls -lh celeste3ds.3dsx
+```
+
+保留空的 `ROMFS=`，程序会从卡上读取数据。若编译器因内存不足被系统终止，可先把并行参数改为 `-j1`。修改构建参数或切换版本后，建议使用干净的源码目录重新构建，避免复用旧目标文件。
+
+<a id="help"></a>
+## G　常见问题与回退
+
+| 现象 | 优先检查 |
+| --- | --- |
+| 找不到游戏文件，或提示缺少 version.txt | 查看卡上是否多了一层 `SD/`、压缩包名称或 `3ds/3ds/`。只安装 CIA 无法生成地图和图集。 |
+| 提示格式过新或过旧 | 对照卡上的 `version.txt` 和程序要求。Build 10 需要 6。保留存档，用匹配版本重新生成或恢复整套资源。 |
+| 运行 Chinese.cmd 失败 | 在安装包目录打开命令提示符运行 `Chinese.cmd`，看第一条报错。先确认 Python 版本、网络和目录写入权限。缺少 chinese.fnt 或 Simplified Chinese.txt 时，重新选择 Steam 原版目录，检查 `Content/Dialog`。 |
+| 切换语言后有方框或缺字 | 检查 C 节的四个文件，尤其是 `gfx/font_hi.t3x`。若刚覆盖过基础资源，重新合并中文。 |
+| 有画面但静音 | 确认游戏音量、D 节中四个音频文件和 `3ds/dspfirm.cdc`。若转换时没有勾选音频，按 B 节重新生成并合并音频。 |
+| 复活后偶尔断音 | 记录机型、章节、房间和触发动作。正常退出后如有 `3ds/celeste3ds/audio-stream.log`，请在下次启动前复制出来。反馈时附上读取失败数 `errors`、补充前缓冲为空的次数 `empty_before_refill` 和最长读取毫秒数 `max_read_ms`。 |
+| 已复制新版，HOME 图标仍启动旧版 | 在 FBI 重新安装刚复制的 CIA。若从 HBL 启动，检查实际覆盖的 3DSX 路径。 |
+| 旧存档不见了 | 退出游戏，核对 `3ds/celeste3ds/save*.bin` 和备份目录。先保存当前文件，再从电脑备份恢复对应档位。重新安装 CIA 不会恢复被删的存档。 |
+| 构建报 DEVKITARM 未设置，或找不到 3ds_rules | 在运行构建的同一个终端执行 F 节的环境设置，检查安装路径。若出现 `$'\\r'` 或文件名末尾带 `^M`，请在 WSL 内重新克隆一份 LF 换行的源码。 |
+
+**回退程序**时，先备份最新存档，再从留存的旧版包恢复对应 CIA 或 3DSX。CIA 需要重新安装。若旧程序要求不同的资源格式，一并恢复与其匹配的资源备份。
+
+[项目首页](https://github.com/yzppxsw/Celeste-3DS-CN) · [上游 Madeleine 3DS](https://codeberg.org/NattensMadrigal/madeleine-3ds) · AGPL-3.0

@@ -8,7 +8,18 @@
 
 **[下载 SD 根目录整合包](https://github.com/yzppxsw/Celeste-3DS-CN/releases/download/v3.3.0-build.10/Celeste-3DS-V3.3-SD-root.zip)** · [中文安装指南](INSTALL.md)
 
-已有 V2 或 V3 中文资源可直接升级。首次安装需自备 Steam PC 版 Celeste。本仓库及安装包不提供游戏本体数据、音乐、存档或固件。
+## 先选你的安装方式
+
+| 你要做什么 | 具体步骤 |
+| --- | --- |
+| [升级旧版，保留存档](INSTALL.md#upgrade) | 备份存档，确认 `version.txt` 内容为 6。HOME 用户用 FBI 重新安装 CIA，HBL 用户覆盖 3DSX。 |
+| [第一次安装，构建游戏资源](INSTALL.md#assets) | 从 Steam 版生成地图和音频 → 运行 `Chinese.cmd` → 合并到 SD 卡 → 安装中文版。 |
+| [已有资源，只补中文](INSTALL.md#chinese) | 选中 Steam 游戏目录，生成四个中文文件，复制 `SD` 里面的 `3ds`。 |
+| [自己编译 CIA 或 3DSX](INSTALL.md#build) | 准备 Linux 或 WSL 环境，下载 Build 10 源码，按教程编译和打包。 |
+
+[SD 卡目录示例与启动步骤](INSTALL.md#install) · [按键与中文设置](INSTALL.md#play) · [无声、缺字、存档与构建报错](INSTALL.md#help)
+
+**普通玩家只需下载 `Celeste-3DS-V3.3-SD-root.zip`。** 程序和中文生成工具已包含在内。首次安装需自备 Steam PC 版 Celeste。下载包不含原版游戏数据、音乐、存档或 DSP 固件。
 
 ## 版本与来源
 
@@ -16,7 +27,3 @@
 - 本版在 V3.2 的加载、下屏和转场恢复修正基础上，优化菜单文字批处理、布局缓存与首进菜单的文件预热；多层配乐不再挤占音效通道，超密配乐以居中单声道保留全部段落并保证至少 8 个音效通道，音频读取线程在 New 3DS 上移到第二应用核心。Build 9 修复 Build 8 进入游戏后选档页面不显示的问题。
 - Build 10 将音乐补充移到独立线程，优先读取配乐并使用三缓冲，减少复活和切换房间时的音乐卡顿。
 - 电脑端已回归标题、主菜单、选项、选档、章节选择与暂停菜单，并测得中文选项页绘制调用 1639→931、桌面测试渲染耗时约减半；Build 10 已在掌机上抽测音乐播放，尚未覆盖全部章节和机型。不同房间景深强度不同，音频和部分过场还存在还原差异。
-
-## 从源码构建
-
-在 Linux 或 WSL 安装 devkitPro 3DS 开发工具链（含 libctru、citro2d、citro3d、tex3ds）、Python 3、bannertool 和 makerom，配置 DEVKITPRO、DEVKITARM 和 PATH。在干净的源码目录运行 `bash packaging/build.sh`。产物在 out 目录，不嵌入 RomFS。中文资源工具的用法见安装指南。
