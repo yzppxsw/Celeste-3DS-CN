@@ -2,7 +2,7 @@
 //
 // music.idx / music.pack come from tools/audio/music_pack.py (sdmc:/3ds/celeste3ds/audio/ or romfs:/audio/). A music event is
 // a set of synchronised stem tracks (DSP-ADPCM, one mono stream per channel) streamed in 0.5 s chunks from
-// the SD card into double-buffered ndsp wave buffers; per-track gains follow the event's parameters.
+// the SD card into triple-buffered ndsp wave buffers; per-track gains follow the event's parameters.
 
 namespace {
 
@@ -25,25 +25,20 @@ std::vector<MStem> g_mstem;
 std::vector<MEv> g_mev;
 std::vector<MTrk> g_mtrk;
 FILE *g_mpack = nullptr;
-FILE *g_mpackW = nullptr;    // the worker thread's own handle (a FILE is not shared between threads)
-char g_mpackPath[112];
 
-// Refill reads (an fseek + fread per channel and chunk, against the romfs/SD file) block on the FS service: a layered
-// music event queues a burst of them every 0.5 s, which stalled the frame. They run on a worker thread instead.
-struct MJob {
-	volatile int state = 0;                      // 0 idle, 1 queued/running, 2 done, 3 failed
-	int nch = 0; uint32_t seq = 0, k = 0, samples = 0, bytes = 0;
-	u8 *buf[2] = {nullptr, nullptr};
-	long off[2] = {0, 0}, histOff[2] = {0, 0};
-	int16_t hist[2][2] = {{0, 0}, {0, 0}};
+constexpr int MUSIC_SLOTS = 3;
+// Only the reader thread accesses these windows. One seek covers ~32 s at 32 kHz.
+struct HistoryWindow {
+	uint32_t first = 0, count = 0;
+	int16_t data[64][2];
 };
-
-struct MChan { int ch = -1; ndspWaveBuf wb[2]; ndspAdpcmData ad[2]; u8 *buf[2] = {nullptr, nullptr}; };
+struct MChan { int ch = -1; ndspWaveBuf wb[MUSIC_SLOTS]; ndspAdpcmData ad[MUSIC_SLOTS]; u8 *buf[MUSIC_SLOTS] = {}; };
 struct MTrack {
 	int stem = -1, nch = 0;
 	MChan c[2];
 	uint32_t nextChunk = 0;
-	MJob job[2];
+	int writeSlot = 0;
+	HistoryWindow history[2];
 	float gain = 0;       // current (smoothed) gain
 	float target = 0;
 	const MTrk *def = nullptr;
@@ -68,23 +63,17 @@ float paramValue(const MEvent &e, uint32_t h, float dflt) {
 // A stem is [intro][loop]: the intro (loopStart samples, a multiple of 14) is chunked from sample 0, the
 // loop section is chunked from loopStart, so a loop restart always begins on a chunk boundary whose decoder
 // history is in the seek table. Non-looping stems have loopStart 0 and end after the last chunk.
-LightSemaphore g_jobSem; LightLock g_jobLock;
-MJob *g_jobq[64]; uint32_t g_jobHead = 0, g_jobTail = 0, g_jobSeq = 0;
-volatile bool g_jobQuit = false; Thread g_mthread = nullptr;
-
-void musWorker(void *) {
-	for (;;) {
-		LightSemaphore_Acquire(&g_jobSem, 1);
-		if (g_jobQuit) break;
-		LightLock_Lock(&g_jobLock); MJob *j = g_jobq[g_jobHead++ & 63]; LightLock_Unlock(&g_jobLock);
-		bool ok = g_mpackW != nullptr;
-		for (int c = 0; c < j->nch && ok; c++) {
-			ok = fseek(g_mpackW, j->off[c], SEEK_SET) == 0 && fread(j->buf[c], 1, j->bytes, g_mpackW) == j->bytes;
-			if (ok) ok = fseek(g_mpackW, j->histOff[c], SEEK_SET) == 0 && fread(j->hist[c], 2, 2, g_mpackW) == 2;
-		}
-		j->state = ok ? 2 : 3;
-	}
-}
+// The worker owns refills. The registry pins a track only during its current
+// read. Never hold the lock over SD I/O or wait for a whole event queue.
+LightLock g_streamLock;
+LightEvent g_streamWake;
+Thread g_mthread = nullptr;
+MTrack *g_streams[MUSIC_CHANNEL_CAP] = {}, *g_reading = nullptr;
+bool g_streamQuit = false;
+struct MusicStats {
+	unsigned reads = 0, errors = 0, empty = 0;
+	u64 maxReadMs = 0;
+} g_musicStats;
 
 // a chunk's position in the stem; false: a one-shot stem ended
 bool chunkPlan(MTrack &t, uint32_t &k, uint32_t &samples, uint32_t &start) {
@@ -101,60 +90,54 @@ bool chunkPlan(MTrack &t, uint32_t &k, uint32_t &samples, uint32_t &start) {
 	return true;
 }
 
-void queueChunk(MTrack &t, int slot) {
+bool slotFree(const MTrack &t, int slot) {
+	for (int c = 0; c < t.nch; c++)
+		if (t.c[c].wb[slot].status != NDSP_WBUF_DONE) return false;
+	return true;
+}
+
+bool hasData(const MTrack &t) {
+	for (int i = 0; i < MUSIC_SLOTS; i++) if (!slotFree(t, i)) return true;
+	return false;
+}
+
+// Called under g_streamLock. Only the reader touches history and sample
+// bytes in a free slot. Resume and teardown serialize with DSP submission.
+bool refill(MTrack &t) {
+	const int slot = t.writeSlot;
 	uint32_t k, samples, start;
-	if (!chunkPlan(t, k, samples, start)) return;
+	if (!slotFree(t, slot) || !chunkPlan(t, k, samples, start)) return false;
 	const MStem &s = g_mstem[t.stem];
-	MJob &j = t.job[slot];
-	j.nch = t.nch; j.k = k; j.samples = samples; j.bytes = ((samples + 13) / 14) * 8;
+	const uint32_t bytes = ((samples + 13) / 14) * 8;
+	g_reading = &t;
+	LightLock_Unlock(&g_streamLock);
+	const u64 begin = osGetTime();
+	bool ok = true;
 	for (int c = 0; c < t.nch; c++) {
-		j.buf[c] = t.c[c].buf[slot];
-		j.off[c] = (long)(s.off + (uint32_t)c * s.stride + (start / 14) * 8);
-		j.histOff[c] = (long)(s.seekOff + ((uint32_t)c * s.nChunks + k) * 4);
+		u8 *buf = t.c[c].buf[slot];
+		long off = (long)(s.off + (uint32_t)c * s.stride + (start / 14) * 8);
+		if (fseek(g_mpack, off, SEEK_SET) || fread(buf, 1, bytes, g_mpack) != bytes) { ok = false; break; }
+		DSP_FlushDataCache(buf, bytes);
+		HistoryWindow &w = t.history[c];
+		if (k < w.first || k - w.first >= w.count) {
+			const uint32_t n = s.nChunks - k < 64 ? s.nChunks - k : 64;
+			w.count = 0;
+			long pos = (long)(s.seekOff + ((uint32_t)c * s.nChunks + k) * 4);
+			if (fseek(g_mpack, pos, SEEK_SET) || fread(w.data, 4, n, g_mpack) != n) { ok = false; break; }
+			w.first = k; w.count = n;
+		}
 	}
-	t.nextChunk = k + 1;
-	j.seq = ++g_jobSeq; j.state = 1;
-	LightLock_Lock(&g_jobLock); g_jobq[g_jobTail++ & 63] = &j; LightLock_Unlock(&g_jobLock);
-	LightSemaphore_Release(&g_jobSem, 1);
-}
-
-void finishChunk(MTrack &t, int slot) {
-	MJob &j = t.job[slot];
+	const u64 end = osGetTime();
+	LightLock_Lock(&g_streamLock);
+	g_reading = nullptr;
+	g_musicStats.reads++;
+	if (end > begin && end - begin > g_musicStats.maxReadMs) g_musicStats.maxReadMs = end - begin;
+	if (!ok) { g_musicStats.errors++; clearerr(g_mpack); return false; } // retry the same chunk
+	if (t.primed && !hasData(t)) g_musicStats.empty++;
 	for (int c = 0; c < t.nch; c++) {
 		MChan &mc = t.c[c];
-		DSP_FlushDataCache(mc.buf[slot], j.bytes);
-		mc.ad[slot].index = mc.buf[slot][0]; mc.ad[slot].history0 = j.hist[c][0]; mc.ad[slot].history1 = j.hist[c][1];
-		memset(&mc.wb[slot], 0, sizeof mc.wb[slot]);
-		mc.wb[slot].data_adpcm = mc.buf[slot];
-		mc.wb[slot].nsamples = j.samples;
-		mc.wb[slot].adpcm_data = &mc.ad[slot];
-		mc.wb[slot].status = NDSP_WBUF_DONE;
-	}
-	for (int c = 0; c < t.nch; c++) ndspChnWaveBufAdd(t.c[c].ch, &t.c[c].wb[slot]);
-	t.primed++;
-}
-
-bool fillChunk(MTrack &t, int slot) { // synchronous (event start: the stems must have data before they are released)
-	const MStem &s = g_mstem[t.stem];
-	uint32_t nIntro = (s.loopStart + CHUNK_SAMPLES - 1) / CHUNK_SAMPLES;
-	if (t.nextChunk >= s.nChunks) {
-		if (!(s.flags & 1)) return false;   // one-shot stem ended
-		t.nextChunk = nIntro;
-	}
-	uint32_t k = t.nextChunk;
-	uint32_t start, samples;
-	if (k < nIntro) { start = k * CHUNK_SAMPLES; samples = s.loopStart - start; }
-	else { start = s.loopStart + (k - nIntro) * CHUNK_SAMPLES; samples = s.frames - start; }
-	if (samples > CHUNK_SAMPLES) samples = CHUNK_SAMPLES;
-	uint32_t bytes = ((samples + 13) / 14) * 8;
-	for (int c = 0; c < t.nch; c++) {
-		MChan &mc = t.c[c];
-		fseek(g_mpack, (long)(s.off + (uint32_t)c * s.stride + (start / 14) * 8), SEEK_SET);
-		if (fread(mc.buf[slot], 1, bytes, g_mpack) != bytes) return false;
-		DSP_FlushDataCache(mc.buf[slot], bytes);
-		int16_t hist[2] = {0, 0};
-		fseek(g_mpack, (long)(s.seekOff + ((uint32_t)c * s.nChunks + k) * 4), SEEK_SET);
-		if (fread(hist, 2, 2, g_mpack) != 2) return false;
+		const HistoryWindow &w = t.history[c];
+		const int16_t *hist = w.data[k - w.first];
 		mc.ad[slot].index = mc.buf[slot][0]; mc.ad[slot].history0 = hist[0]; mc.ad[slot].history1 = hist[1];
 		memset(&mc.wb[slot], 0, sizeof mc.wb[slot]);
 		mc.wb[slot].data_adpcm = mc.buf[slot];
@@ -163,17 +146,41 @@ bool fillChunk(MTrack &t, int slot) { // synchronous (event start: the stems mus
 		mc.wb[slot].status = NDSP_WBUF_DONE;
 	}
 	for (int c = 0; c < t.nch; c++) ndspChnWaveBufAdd(t.c[c].ch, &t.c[c].wb[slot]);
+	t.primed++;
 	t.nextChunk = k + 1;
+	t.writeSlot = (slot + 1) % MUSIC_SLOTS;
 	return true;
 }
 
+void musWorker(void *) {
+	for (;;) {
+		LightLock_Lock(&g_streamLock);
+		if (g_streamQuit) { LightLock_Unlock(&g_streamLock); return; }
+		bool progress = false, active = false;
+		// One block per stem per round, even when a new event is priming.
+		for (auto *track : g_streams) if (track) {
+			active = true;
+			if (refill(*track)) progress = true;
+		}
+		LightLock_Unlock(&g_streamLock);
+		if (!active) LightEvent_Wait(&g_streamWake);
+		else if (!progress) LightEvent_WaitTimeout(&g_streamWake, 12000000);
+	}
+}
+
 void freeEvent(MEvent &e) {
-	for (auto &t : e.t) for (int sl = 0; sl < 2; sl++) while (t.job[sl].state == 1) svcSleepThread(1000000);
+	LightLock_Lock(&g_streamLock);
+	for (auto &t : e.t) for (auto &track : g_streams) if (track == &t) track = nullptr;
+	for (auto &t : e.t) while (g_reading == &t) {
+		LightLock_Unlock(&g_streamLock);
+		svcSleepThread(1000000);
+		LightLock_Lock(&g_streamLock);
+	}
+	LightLock_Unlock(&g_streamLock);
 	for (auto &t : e.t) for (int c = 0; c < t.nch; c++) {
 		MChan &mc = t.c[c];
 		if (mc.ch >= 0) { ndspChnWaveBufClear(mc.ch); g_chBusy[mc.ch] = false; }
-		if (mc.buf[0]) linearFree(mc.buf[0]);
-		if (mc.buf[1]) linearFree(mc.buf[1]);
+		for (auto *buf : mc.buf) if (buf) linearFree(buf);
 	}
 	e.t.clear(); e.used = false; e.gen++;
 }
@@ -233,12 +240,11 @@ bool plat_mus_init() {
 		snprintf(path, sizeof path, "%smusic.pack", dir);
 		g_mpack = fopen(path, "rb");
 		if (g_mpack) {
-			snprintf(g_mpackPath, sizeof g_mpackPath, "%s", path);
-			g_mpackW = fopen(path, "rb");
-			LightSemaphore_Init(&g_jobSem, 0, 64); LightLock_Init(&g_jobLock);
-			g_jobQuit = false; g_jobHead = g_jobTail = 0;
+			LightLock_Init(&g_streamLock); LightEvent_Init(&g_streamWake, RESET_ONESHOT);
+			g_streamQuit = false; g_musicStats = {};
 			s32 prio = 0x30; svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
-			if (g_mpackW) g_mthread = audioWorker(musWorker, 16 * 1024, prio + 1 > 0x3F ? 0x3F : prio + 1);
+			// Run ahead of page decoding, save writes and SFX, including on old hardware.
+			g_mthread = audioWorker(musWorker, 16 * 1024, prio > 0x18 ? prio - 1 : prio);
 			plat_log("audio: music from %s (%s)\n", dir, g_mthread ? "streamed on a worker thread" : "worker thread FAILED, main thread reads");
 			return true;
 		}
@@ -248,8 +254,17 @@ bool plat_mus_init() {
 
 void plat_mus_exit() {
 	for (auto &e : g_mevent) if (e.used) freeEvent(e);
-	if (g_mthread) { g_jobQuit = true; LightSemaphore_Release(&g_jobSem, 1); threadJoin(g_mthread, U64_MAX); threadFree(g_mthread); g_mthread = nullptr; }
-	if (g_mpackW) { fclose(g_mpackW); g_mpackW = nullptr; }
+	if (g_mthread) {
+		LightLock_Lock(&g_streamLock); g_streamQuit = true; LightLock_Unlock(&g_streamLock);
+		LightEvent_Signal(&g_streamWake); threadJoin(g_mthread, U64_MAX); threadFree(g_mthread); g_mthread = nullptr;
+	}
+	if (g_mpack && g_musicStats.reads) {
+		if (FILE *f = fopen("sdmc:/3ds/celeste3ds/audio-stream.log", "w")) {
+			fprintf(f, "reads=%u errors=%u empty_before_refill=%u max_read_ms=%llu\n",
+				g_musicStats.reads, g_musicStats.errors, g_musicStats.empty, (unsigned long long)g_musicStats.maxReadMs);
+			fclose(f);
+		}
+	}
 	if (g_mpack) { fclose(g_mpack); g_mpack = nullptr; }
 }
 
@@ -313,8 +328,11 @@ int plat_mus_start(int ev, float vol, const uint32_t *phash, const float *pval, 
 		for (int c = 0; c < t.nch; c++) {
 			MChan &mc = t.c[c];
 			mc.ch = chs[c]; g_chBusy[mc.ch] = true;
-			mc.buf[0] = (u8 *)linearAlloc(CHUNK_BYTES); mc.buf[1] = (u8 *)linearAlloc(CHUNK_BYTES);
-			if (!mc.buf[0] || !mc.buf[1]) { ok = false; break; }
+			for (auto &buf : mc.buf) {
+				buf = (u8 *)linearAlloc(CHUNK_BYTES);
+				if (!buf) { ok = false; break; }
+			}
+			if (!ok) break;
 			ndspChnReset(mc.ch);
 			ndspChnSetInterp(mc.ch, NDSP_INTERP_LINEAR);
 			ndspChnSetRate(mc.ch, (float)s.rate);
@@ -328,12 +346,16 @@ int plat_mus_start(int ev, float vol, const uint32_t *phash, const float *pval, 
 		t.target = trackTarget(e, t); t.gain = t.target;
 		setTrackMix(t, t.gain);
 		t.primed = 0;
-		if (g_mthread) { // the first two chunks are read by the worker (a synchronous read here stalled the frame: 36.8 ms update on room entry)
-			for (int c = 0; c < t.nch; c++) for (int sl = 0; sl < 2; sl++) t.c[c].wb[sl].status = NDSP_WBUF_DONE;
-			t.job[0].state = t.job[1].state = 0;
-			queueChunk(t, 0); queueChunk(t, 1);
-		} else { fillChunk(t, 0); fillChunk(t, 1); }
 	}
+	LightLock_Lock(&g_streamLock);
+	for (auto &t : e.t) {
+		for (int c = 0; c < t.nch; c++) for (auto &wb : t.c[c].wb) wb.status = NDSP_WBUF_DONE;
+		// Every registered stem owns at least one of MUSIC_CHANNEL_CAP channels.
+		if (g_mthread) for (auto &track : g_streams) if (!track) { track = &t; break; }
+	}
+	if (!g_mthread) for (int sl = 0; sl < MUSIC_SLOTS; sl++) for (auto &t : e.t) refill(t);
+	LightLock_Unlock(&g_streamLock);
+	if (g_mthread) LightEvent_Signal(&g_streamWake);
 	e.used = true;
 	if (g_mthread) { e.starting = true; e.startTicks = 0; return (int)((e.gen << 8) | (uint32_t)slot); } // plat_mus_update releases the stems together
 	for (auto &t : e.t) for (int c = 0; c < t.nch; c++) ndspChnSetPaused(t.c[c].ch, false);
@@ -364,6 +386,7 @@ void plat_mus_update(float dt) {
 	for (auto &e : g_mevent) {
 		if (!e.used) continue;
 		if (e.stopping) { e.fade -= e.fadeRate * dt; if (e.fade <= 0) { freeEvent(e); continue; } }
+		LightLock_Lock(&g_streamLock);
 		bool anyAlive = false;
 		for (auto &t : e.t) {
 			t.target = trackTarget(e, t);
@@ -372,38 +395,26 @@ void plat_mus_update(float dt) {
 			t.gain += (t.target - t.gain) * k;
 			if (fabsf(t.gain - before) > 1e-4f) setTrackMix(t, t.gain);
 			if (e.paused && !e.starting) { anyAlive = true; continue; }
-			for (;;) { // completed reads reach the DSP in the order they were queued
-				int pick = -1;
-				for (int slot = 0; slot < 2; slot++) if (t.job[slot].state != 0 && (pick < 0 || t.job[slot].seq < t.job[pick].seq)) pick = slot;
-				if (pick < 0 || t.job[pick].state == 1) break;
-				if (t.job[pick].state == 2) finishChunk(t, pick);
-				t.job[pick].state = 0;
-			}
-			for (int slot = 0; slot < 2; slot++) {
-				if (t.job[slot].state != 0) continue;
-				bool free_ = true;
-				for (int c = 0; c < t.nch; c++) free_ = free_ && (t.c[c].wb[slot].status == NDSP_WBUF_DONE);
-				if (!free_) continue;
-				if (g_mthread) queueChunk(t, slot); else fillChunk(t, slot);
-			}
-			for (int slot = 0; slot < 2; slot++) {
-				if (t.job[slot].state != 0) anyAlive = true;
-				for (int c = 0; c < t.nch; c++) if (t.c[c].wb[slot].status != NDSP_WBUF_DONE) anyAlive = true;
-			}
+			if (!g_mthread) refill(t);
+			const MStem &stem = g_mstem[t.stem];
+			if (hasData(t) || t.nextChunk < stem.nChunks || (stem.flags & 1)) anyAlive = true;
 		}
-		if (e.starting) { // release every stem in the same DSP frame once each has its first two chunks (or after 0.5 s, if a read failed)
-			bool ready = ++e.startTicks > 30;
-			if (!ready) { ready = true; for (auto &t : e.t) if (t.primed < 2) ready = false; }
+		if (e.starting) { // release every stem in the same DSP frame once each has its first two chunks (or after 120 updates, if a read failed)
+			bool ready = ++e.startTicks > 120;
+			if (!ready) { ready = true; for (auto &t : e.t) if (t.primed < 2 && (g_mstem[t.stem].nChunks > 1 || t.primed == 0)) ready = false; }
 			if (ready) { e.starting = false; if (!e.paused) for (auto &t : e.t) for (int c = 0; c < t.nch; c++) ndspChnSetPaused(t.c[c].ch, false); }
 			anyAlive = true;
 		}
+		LightLock_Unlock(&g_streamLock);
 		if (!anyAlive) e.ended = true;   // one-shot music finished
 	}
 }
 
-// Wake from sleep: reset and reconfigure every music channel, drop the wave buffers the DSP may have lost, and let plat_mus_update refill both slots.
+// Wake from sleep: reset and reconfigure every music channel, drop the wave buffers the DSP may have lost, and refill the stream.
 // The chunks that were queued on the DSP are skipped (the stream continues at nextChunk, which is already past them); every stem skips the same amount.
 void plat_mus_resume() {
+	if (!g_mpack) return;
+	LightLock_Lock(&g_streamLock);
 	for (auto &e : g_mevent) {
 		if (!e.used) continue;
 		for (auto &t : e.t) {
@@ -417,9 +428,11 @@ void plat_mus_resume() {
 				ndspChnSetFormat(mc.ch, NDSP_FORMAT_MONO_ADPCM);
 				ndspChnSetAdpcmCoefs(mc.ch, (u16 *)s.coefs[c]);
 				ndspChnSetPaused(mc.ch, e.paused || e.starting);
-				for (int slot = 0; slot < 2; slot++) if (t.job[slot].state == 0) mc.wb[slot].status = NDSP_WBUF_DONE; // jobs in flight finish and queue as usual
+				for (auto &wb : mc.wb) wb.status = NDSP_WBUF_DONE;
 			}
 			setTrackMix(t, t.gain);
 		}
 	}
+	LightLock_Unlock(&g_streamLock);
+	if (g_mthread) LightEvent_Signal(&g_streamWake);
 }

@@ -61,7 +61,8 @@ void sfxWorker(void *) {
 		if (g_sfxQuit) break;
 		LightLock_Lock(&g_sfxLock); SfxJob j = g_sfxq[g_sfxHead++ & 63]; LightLock_Unlock(&g_sfxLock);
 		bool ok = g_packW && fseek(g_packW, (long)j.off, SEEK_SET) == 0 && fread(j.mem, 1, j.size, g_packW) == j.size;
-		*j.flag = ok ? 0 : 2;
+		if (ok) DSP_FlushDataCache(j.mem, j.size);
+		__atomic_store_n(j.flag, ok ? 0 : 2, __ATOMIC_RELEASE);
 	}
 }
 std::vector<CacheEnt> g_cache;
@@ -95,7 +96,7 @@ size_t cacheTrimIdle() {
 	size_t freed = 0;
 	for (size_t i = 0; i < g_cache.size();) {
 		CacheEnt &c = g_cache[i];
-		if (c.refs == 0 && !(c.flag && *c.flag == 1)) { linearFree(c.mem); g_cacheBytes -= c.size; freed += c.size; delete[] c.flag; g_cache.erase(g_cache.begin() + (long)i); }
+		if (c.refs == 0 && !(c.flag && __atomic_load_n(c.flag, __ATOMIC_ACQUIRE) == 1)) { linearFree(c.mem); g_cacheBytes -= c.size; freed += c.size; delete[] c.flag; g_cache.erase(g_cache.begin() + (long)i); }
 		else i++;
 	}
 	if (freed) plat_log("SFX cache trimmed: %uK freed\n", (unsigned)(freed >> 10));
@@ -110,7 +111,7 @@ CacheEnt *cacheGet(int snd) {
 	while (g_cacheBytes + size > CACHE_BUDGET) {
 		int victim = -1;
 		for (size_t i = 0; i < g_cache.size(); i++)
-			if (g_cache[i].refs == 0 && !(g_cache[i].flag && *g_cache[i].flag == 1) && (victim < 0 || g_cache[i].stamp < g_cache[victim].stamp)) victim = (int)i;
+			if (g_cache[i].refs == 0 && !(g_cache[i].flag && __atomic_load_n(g_cache[i].flag, __ATOMIC_ACQUIRE) == 1) && (victim < 0 || g_cache[i].stamp < g_cache[victim].stamp)) victim = (int)i;
 		if (victim < 0) break;
 		linearFree(g_cache[victim].mem); g_cacheBytes -= g_cache[victim].size; delete[] g_cache[victim].flag;
 		g_cache.erase(g_cache.begin() + victim);
@@ -239,7 +240,7 @@ void plat_snd_exit() {
 	for (auto &v : g_voice) if (v.used) { v.pending = false; releaseVoice(v); }
 	plat_mus_exit();
 	if (g_sfxThread) { // let the queued reads finish, then stop the loader
-		for (auto &c : g_cache) while (c.flag && *c.flag == 1) svcSleepThread(1000000);
+		for (auto &c : g_cache) while (c.flag && __atomic_load_n(c.flag, __ATOMIC_ACQUIRE) == 1) svcSleepThread(1000000);
 		g_sfxQuit = true; LightSemaphore_Release(&g_sfxSem, 1); threadJoin(g_sfxThread, U64_MAX); threadFree(g_sfxThread); g_sfxThread = nullptr;
 	}
 	if (g_packW) { fclose(g_packW); g_packW = nullptr; }
@@ -316,7 +317,7 @@ int plat_snd_start(int ev, float vol, float pan, float pitch, const uint32_t *ph
 	v.used = true; v.snd = snd; v.nch = s.chans; v.paused = false; v.pending = false; v.lp = 0.f; v.loop = (e.flags & 1) != 0; v.age = ++ageCounter;
 	v.pvol = vol; v.ppan = pan; v.ppitch = pitch; // kept for plat_snd_resume
 	for (int i = 0; i < s.chans; i++) { v.ch[i] = chs[i]; g_chBusy[chs[i]] = true; }
-	if (c->flag && *c->flag != 0) { // still loading: hold the channels, start in plat_snd_update
+	if (c->flag && __atomic_load_n(c->flag, __ATOMIC_ACQUIRE) != 0) { // still loading: hold the channels, start in plat_snd_update
 		v.pending = true; v.pvol = vol; v.ppan = pan; v.ppitch = pitch;
 		for (int i = 0; i < 2; i++) memset(&v.wb[i], 0, sizeof v.wb[i]);
 		return (int)((v.gen << 8) | (uint32_t)slot);
@@ -328,7 +329,6 @@ int plat_snd_start(int ev, float vol, float pan, float pitch, const uint32_t *ph
 static void applyLp(Voice &v) { for (int i = 0; i < v.nch; i++) { if (v.lp > 0.f) { ndspChnIirMonoSetParamsLowPassFilter(v.ch[i], v.lp); ndspChnIirMonoSetEnable(v.ch[i], true); } else ndspChnIirMonoSetEnable(v.ch[i], false); } }
 static void startVoice(Voice &v, CacheEnt *c, float vol, float pan, float pitch) { // the DSP side of plat_snd_start
 	const SndRec &s = g_snd[v.snd];
-	if (c->flag) DSP_FlushDataCache(c->mem, c->size); // read by the loader thread
 	for (int i = 0; i < s.chans; i++) {
 		int ch = v.ch[i];
 		ndspChnReset(ch);
@@ -391,7 +391,7 @@ void plat_snd_update() {
 		if (!v.used || !v.pending) continue;
 		CacheEnt *c = nullptr; for (auto &e : g_cache) if (e.snd == v.snd) { c = &e; break; }
 		if (!c) { v.pending = false; releaseVoice(v); continue; }
-		int f = c->flag ? *c->flag : 0;
+		int f = c->flag ? __atomic_load_n(c->flag, __ATOMIC_ACQUIRE) : 0;
 		if (f == 1) continue;
 		if (f == 2) { v.pending = false; releaseVoice(v); continue; }
 		v.pending = false; startVoice(v, c, v.pvol, v.ppan, v.ppitch);
@@ -407,7 +407,7 @@ void plat_snd_resume() {
 	for (auto &v : g_voice) {
 		if (!v.used || v.pending) continue;
 		CacheEnt *c = nullptr; for (auto &e : g_cache) if (e.snd == v.snd) { c = &e; break; }
-		if (!c || !(g_snd[v.snd].flags & 1) || (c->flag && *c->flag != 0)) { releaseVoice(v); continue; }
+		if (!c || !(g_snd[v.snd].flags & 1) || (c->flag && __atomic_load_n(c->flag, __ATOMIC_ACQUIRE) != 0)) { releaseVoice(v); continue; }
 		startVoice(v, c, v.pvol, v.ppan, v.ppitch);
 	}
 	plat_mus_resume();

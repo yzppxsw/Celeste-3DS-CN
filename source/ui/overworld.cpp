@@ -278,9 +278,6 @@ Overworld::Overworld(int startMode_, HiresSnow *snow): Snow(snow), startMode(sta
 	Maddy = new Maddy3D(Mountain);
 	billboards.push_back(Maddy);
 	reloadMenus(startMode);
-	// Read the three save slots while the Overworld is built (title/loading) instead
-	// of freezing the first File Select entry on synchronous SD reads.
-	for (Oui *u : UIs) if (u->kind == OuiFileSelect::Kind) { ((OuiFileSelect *)u)->loadSlots(); break; }
 	for (Oui *u : UIs) u->added(); // Entities.UpdateLists (OverworldLoader.LoadThread): Entity.Added
 	Mountain->OnEaseEnd = [this]() {
 		if (Mountain->Area >= 0 && (!Maddy->Show || lastArea != Mountain->Area)) {
