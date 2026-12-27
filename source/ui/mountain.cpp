@@ -179,7 +179,9 @@ void MtnAssets::load() { // MTN.Load + MTN.LoadData (ObjModel.Create on the conv
 void MountainModel::DrawBillboards(const Mat &view, const std::vector<Billboard *> &billboards) {
 	Quat q = qLookAt(V3(), Forward, V3_UP);
 	V3 left = v3TransformQ(V3_LEFT, qConj(q)), up = v3TransformQ(V3_UP, qConj(q));
-	std::vector<Vtx3> batch; int batchTex = -1;
+	static std::vector<Vtx3> batch; batch.clear();
+	if (batch.capacity() < 6 * billboards.size()) batch.reserve(6 * billboards.size());
+	int batchTex = -1;
 	auto flush = [&]() {
 		if (batchTex >= 0 && !batch.empty()) {
 			P3State st; st.mode = P3_TEXTURE; st.cull = P3_CULL_NONE; st.blend = true; st.depthWrite = false; // DepthStencilState.DepthRead

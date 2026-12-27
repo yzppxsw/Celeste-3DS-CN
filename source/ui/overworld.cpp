@@ -40,10 +40,18 @@ void activeMeasure(const char *s, float &w, float &h) { // ActiveFont.Measure at
 }
 // ActiveFont.Draw / DrawOutline(text, position, justify, scale, color, stroke, strokeColor)
 void activeDraw(const char *s, float x, float y, float jx, float jy, float scale, uint32_t rgba, float stroke, uint32_t strokeRgba) {
-	float w, h; activeMeasure(s, w, h);
+	// Left-justified labels do not use their width; avoid re-measuring them every
+	// frame (the common case for option labels and buttons).
+	float w = jx != 0.f ? textWidth(s, 1.f) : 0.f;
+	int lines = 1; for (const char *p = s; *p; p++) if (*p == '\n') lines++;
+	float h = (float)lines * activeLineHeight();
 	float x0 = x - jx * w * scale, y0 = y - jy * h * scale, sc = scale * HS;
-	if (stroke > 0.f)
-		for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++) if (i || j) drawText(s, (x0 + i * stroke) * HS, (y0 + j * stroke) * HS, sc, strokeRgba);
+	if (stroke > 0.f) { // four-direction outline: the 3x3 ring cost 8 copies for a subpixel halo
+		drawText(s, (x0 - stroke) * HS, y0 * HS, sc, strokeRgba);
+		drawText(s, (x0 + stroke) * HS, y0 * HS, sc, strokeRgba);
+		drawText(s, x0 * HS, (y0 - stroke) * HS, sc, strokeRgba);
+		drawText(s, x0 * HS, (y0 + stroke) * HS, sc, strokeRgba);
+	}
 	drawText(s, x0 * HS, y0 * HS, sc, rgba);
 }
 // Dialog.Clean(key): the first page's text of a dialog.txt entry
@@ -52,10 +60,14 @@ static std::string dialogCleanSlow(const char *key);
 std::string dialogClean(const char *key) {
 	const char *file = dialogPath();
 	if (!dialogFileTried || dialogCleanCacheFile != file || dialogFile.empty()) { dialogCleanCache.clear(); dialogCleanCacheFile = file; } // the file is (re)loaded / the language changed: start over
-	auto it = dialogCleanCache.find(std::string_view(key));
+	char kbuf[96]; std::string kbig; std::string_view lookup;
+	size_t kn = strlen(key);
+	if (kn < sizeof kbuf) { for (size_t i = 0; i < kn; i++) kbuf[i] = (char)toupper((unsigned char)key[i]); lookup = std::string_view(kbuf, kn); }
+	else { kbig = key; for (char &c : kbig) c = (char)toupper((unsigned char)c); lookup = kbig; }
+	auto it = dialogCleanCache.find(lookup);
 	if (it != dialogCleanCache.end()) return it->second;
 	std::string r = dialogCleanSlow(key);
-	if (dialogFileTried && !dialogFile.empty()) dialogCleanCache.emplace(key, r);
+	if (dialogFileTried && !dialogFile.empty()) dialogCleanCache.emplace(std::string(lookup), r);
 	return r;
 }
 static std::string dialogCleanSlow(const char *key) {
@@ -63,16 +75,26 @@ static std::string dialogCleanSlow(const char *key) {
 		dialogFileTried = true;
 		size_t n; uint8_t *d = plat_load(dialogPath(), &n);
 		if (d) { dialogFile = "\n"; dialogFile.append((const char *)d, n); free(d); }
+		// Index the whole file once. Building the Options menu asks for ~50 keys;
+		// scanning 167 KB per key stalled the first menu entry for hundreds of ms.
+		size_t pos = 0; bool have = false; std::string cur;
+		while (pos < dialogFile.size()) {
+			size_t e = dialogFile.find('\n', pos); if (e == std::string::npos) e = dialogFile.size();
+			std::string_view line(dialogFile.data() + pos, e - pos);
+			if (!line.empty()) {
+				if (line[0] == '=') { cur.assign(line.data() + 1, line.size() - 1); have = true; }
+				else if (have) {
+					size_t b1 = line.find('|'), b2 = b1 == std::string_view::npos ? b1 : line.find('|', b1 + 1), b3 = b2 == std::string_view::npos ? b2 : line.find('|', b2 + 1);
+					if (b3 != std::string_view::npos) dialogCleanCache.emplace(cur, std::string(line.substr(b3 + 1)));
+					have = false;
+				}
+			}
+			pos = e + 1;
+		}
 	}
 	std::string k = key; for (char &c : k) c = (char)toupper((unsigned char)c);
-	std::string tag = "\n=" + k + "\n";
-	size_t p = dialogFile.find(tag);
-	if (p == std::string::npos) return "";
-	p += tag.size();
-	size_t e = dialogFile.find('\n', p); if (e == std::string::npos) e = dialogFile.size();
-	std::string line = dialogFile.substr(p, e - p);
-	size_t b1 = line.find('|'), b2 = b1 == std::string::npos ? b1 : line.find('|', b1 + 1), b3 = b2 == std::string::npos ? b2 : line.find('|', b2 + 1);
-	return b3 == std::string::npos ? "" : line.substr(b3 + 1);
+	auto it = dialogCleanCache.find(k);
+	return it == dialogCleanCache.end() ? "" : it->second;
 }
 
 // A GFX.Gui texture packed at 1/6 of its (untrimmed) frame. fw/fh = the MTexture Width/Height of the frame.
@@ -256,6 +278,9 @@ Overworld::Overworld(int startMode_, HiresSnow *snow): Snow(snow), startMode(sta
 	Maddy = new Maddy3D(Mountain);
 	billboards.push_back(Maddy);
 	reloadMenus(startMode);
+	// Read the three save slots while the Overworld is built (title/loading) instead
+	// of freezing the first File Select entry on synchronous SD reads.
+	for (Oui *u : UIs) if (u->kind == OuiFileSelect::Kind) { ((OuiFileSelect *)u)->loadSlots(); break; }
 	for (Oui *u : UIs) u->added(); // Entities.UpdateLists (OverworldLoader.LoadThread): Entity.Added
 	Mountain->OnEaseEnd = [this]() {
 		if (Mountain->Area >= 0 && (!Maddy->Show || lastArea != Mountain->Area)) {

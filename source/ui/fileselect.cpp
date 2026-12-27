@@ -83,15 +83,34 @@ bool FsSlot::selected() const { return fileSelect->SlotSelected && highlighted()
 
 OuiFileSelect::~OuiFileSelect() { for (FsSlot *s : Slots) delete s; }
 void OuiFileSelect::loadSlots() { // LoadThread (synchronous): if (UserIO.Open(Read)) { UserIO.Load for the three files; loadedSuccess = true } Loaded = true
+#ifdef CELESTE_DEBUG
+	double all0 = plat_prof_us(), openMs = 0, readMs[3] = {0, 0, 0}, initMs[3] = {0, 0, 0};
+#endif
 	loadedSuccess = plat_save_open();
+#ifdef CELESTE_DEBUG
+	openMs = (plat_prof_us() - all0) / 1000.0;
+#endif
 	for (int i = 0; i < 3; i++) {
 		FsSlot *slot = new FsSlot(i, this);
+#ifdef CELESTE_DEBUG
+		double t0 = plat_prof_us();
+#endif
 		static Profile p; int st = loadedSuccess ? profileSlotState(i, &p) : 0; // static: a 12 KB local plus the inlined profileSlotState one was a 24 KB frame
+#ifdef CELESTE_DEBUG
+		double t1 = plat_prof_us(); readMs[i] = (t1 - t0) / 1000.0;
+#endif
 		if (st == 0) slot->initCorrupted(false); // Open failed: the original leaves Slots[] unset (its Continue Without Saving path would dereference them); here they are empty slots
 		else if (st == 1) slot->initData(p);
 		else slot->initCorrupted(true);
+#ifdef CELESTE_DEBUG
+		initMs[i] = (plat_prof_us() - t1) / 1000.0;
+#endif
 		Slots[i] = slot;
 	}
+#ifdef CELESTE_DEBUG
+	plat_log("file: loadSlots %.1f ms (open %.1f; read %.1f/%.1f/%.1f; init %.1f/%.1f/%.1f)\n", (plat_prof_us() - all0) / 1000.0, openMs,
+	         readMs[0], readMs[1], readMs[2], initMs[0], initMs[1], initMs[2]);
+#endif
 	Loaded = true;
 }
    // fileerror.cpp (included after overworld.cpp)

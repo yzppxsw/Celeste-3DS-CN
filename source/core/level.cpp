@@ -160,6 +160,7 @@ void enterRoom(int idx, bool placeAtSpawn, int spawnNearX, int spawnNearY) { // 
 static void mapPrewarm() {
 	fxFind("util/displacementcircle"); // fx.bin (1.1 MB): grading tables, bloom gradient, displacement circle
 	dialogClean("MENU_PAUSE_RETRY");   // the dialog file
+	loadPortraits();                    // portraits.txt: the file select portraits and the first dialogue
 	rbWarm();                          // the bottom screen's route (<map>.rte) and berry slots (<map>.sb)
 	if (mapNames[mapIndex][0] == '7') hudHeightWarm(); // the Summit's height display strings
 }
@@ -401,7 +402,10 @@ bool game_init(bool startLevel) {
 	loadFont();
 	loadSpriteBank();
 	saveBoot(); // savefile.cpp: load-on-boot (slot 1); the file select screen loads the other slots
-	if (!startLevel) return true; // title boot: the selected chapter is loaded by beginChapterNow
+	if (!startLevel) { // title boot: warm the files the first menus read
+		for (int i = 1; i < LANG_COUNT; i++) langAvailable(i);
+		dialogClean("MENU_PAUSE_RETRY"); loadPortraits(); return true;
+	}
 	startMap(startMapIdx, startRoom.c_str());
 	return !map.rooms.empty();
 }

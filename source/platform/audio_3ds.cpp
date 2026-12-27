@@ -37,6 +37,8 @@ struct SndRec {
 static_assert(sizeof(SndRec) == 80 && sizeof(EvRec) == 32 && sizeof(VarRec) == 16, "sfx.idx records");
 
 constexpr int NCH = 24;
+constexpr int SFX_RESERVED_CH = 8; // keep a guaranteed SFX pool even under the densest music events
+constexpr int MUSIC_CHANNEL_CAP = NCH - SFX_RESERVED_CH;
 constexpr size_t CACHE_BUDGET = 3u << 20; // linear-heap bytes for decoded-on-demand SFX data
 
 bool g_ok = false;
@@ -160,8 +162,17 @@ int allocChannels(int n, int *out) { // SFX: from the top of the 24-channel pool
 }
 int allocChannelsLow(int n, int *out) { // streamed music: from the bottom
 	int got = 0;
-	for (int c = 0; c < NCH && got < n; c++) if (!g_chBusy[c]) out[got++] = c;
+	for (int c = 0; c < MUSIC_CHANNEL_CAP && got < n; c++) if (!g_chBusy[c]) out[got++] = c;
 	return got == n ? n : 0;
+}
+
+// Background readers get their own application core on a New 3DS when available, so
+// an SFX read or the next music chunk is not scheduled behind a long render frame.
+Thread audioWorker(ThreadFunc f, size_t stack, int prio) {
+	bool isNew = false;
+	APT_CheckNew3DS(&isNew);
+	if (isNew) { Thread t = threadCreate(f, nullptr, stack, prio, 2, false); if (t) return t; }
+	return threadCreate(f, nullptr, stack, prio, -2, false);
 }
 
 float g_sfxVol = 1.f, g_musVol = 1.f; // Audio.SfxVolume / Audio.MusicVolume (Settings, 0..1)
@@ -215,7 +226,7 @@ bool plat_snd_init() {
 		g_packW = fopen(packPath, "rb");
 		LightSemaphore_Init(&g_sfxSem, 0, 64); LightLock_Init(&g_sfxLock); g_sfxQuit = false; g_sfxHead = g_sfxTail = 0;
 		s32 prio = 0x30; svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
-		if (g_packW) g_sfxThread = threadCreate(sfxWorker, nullptr, 16 * 1024, prio + 1 > 0x3F ? 0x3F : prio + 1, -2, false);
+		if (g_packW) g_sfxThread = audioWorker(sfxWorker, 16 * 1024, prio + 1 > 0x3F ? 0x3F : prio + 1);
 	}
 	if (g_ok && plat_snd_find("event:/char/dialogue/madeline") < 0) // a pack from the browser converter / an old render set: every textbox is silent
 		plat_log("audio: %ssfx.idx has no dialogue voices (event:/char/dialogue/*): dialogue will be silent, see AUDIO.md\n", dir);

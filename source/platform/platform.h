@@ -77,6 +77,7 @@ extern float plat_alpha; // multiplies the alpha of plat_draw (1 = opaque)
 int plat_style_pages(const char *key, int count);
 // Loads a whole file from the asset folder (romfs on 3DS). Caller frees.
 uint8_t *plat_load(const char *name, size_t *size);
+bool plat_asset_exists(const char *name); // same asset search paths as plat_load, without reading the file
 void plat_log(const char *fmt, ...);
 // Text entry for the save name: the 3DS system software keyboard (swkbd, touch on the bottom screen), 2 buttons (Cancel / OK), not empty, at most maxChars characters,
 // pre-filled with `initial`. Returns false on Cancel (out untouched). Host: HOST-ONLY stand-in, the CELESTE_TEXT env var (else `initial`).

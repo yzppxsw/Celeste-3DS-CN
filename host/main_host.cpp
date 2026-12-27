@@ -53,6 +53,13 @@ uint8_t *plat_load(const char *name, size_t *size) {
 	fclose(f);
 	*size = n; return d;
 }
+bool plat_asset_exists(const char *name) {
+	std::string p = name[0] == '/' ? std::string(name) : romfs + "/" + name;
+	FILE *f = fopen(p.c_str(), "rb");
+	if (!f) return false;
+	fclose(f);
+	return true;
+}
 // Host saves are off unless CELESTE_SAVEDIR is set (test runs must not read or write profiles).
 uint8_t *plat_save_read(int slot, size_t *size) {
 	const char *dir = getenv("CELESTE_SAVEDIR"); if (!dir) return nullptr;

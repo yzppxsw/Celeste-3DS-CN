@@ -223,6 +223,12 @@ static FILE *openAsset(const char *rel) {
 	snprintf(p, sizeof p, "romfs:/%s", rel);
 	return fopen(p, "rb");
 }
+bool plat_asset_exists(const char *name) {
+	FILE *f = openAsset(name);
+	if (!f) return false;
+	fclose(f);
+	return true;
+}
 // Tex3DS streams compressed data in small chunks. Batch these into larger SD reads.
 // The FILE owns its buffer, so main-thread and background reads never share storage.
 static FILE *openTexture(const char *path) {
@@ -385,7 +391,7 @@ static inline void snapEdges(float &p, float &len) {
 // not while the zoom is on (subpixel zoom motion) nor for a rotated quad
 static inline void snapRect(float &x, float &y, float &w, float &h) { if (!plat_zoomOn) { snapEdges(x, w); snapEdges(y, h); } }
 #ifdef CELESTE_DEBUG
-int g_dbgQuads = 0, g_dbgPageSw = 0, g_dbgTinted = 0; static int dbgLastPage = -1; // per-frame counters (profiling builds)
+int g_dbgQuads = 0, g_dbgPageSw = 0, g_dbgTinted = 0; static int dbgLastPage = -1; static long g_fastGlyphs = 0; // per-frame counters (profiling builds)
 #define DBG_QUAD(page, tinted) do { g_dbgQuads++; if ((page) != dbgLastPage) { g_dbgPageSw++; dbgLastPage = (page); } if (tinted) g_dbgTinted++; } while (0)
 double plat_prof_us() { return (double)svcGetSystemTick() * 1e6 / SYSCLOCK_ARM11; }
 #else
@@ -477,6 +483,68 @@ void plat_draw_rot(int page, int sx, int sy, int sw, int sh, float x, float y, f
 		C2D_DrawImage(img, &p, &it);
 	} else C2D_DrawImage(img, &p, nullptr);
 }
+
+// Glyphs are by far the most numerous 2D primitive in menus (a text-heavy page can
+// issue thousands of draws per frame). C2D_DrawImage revalidates its state and computes
+// a quad for every one of them, even though a text run shares one texture, one mode and
+// one transform. Fast path: append the same four vertices / six indices straight into
+// citro2d's own frame buffers when its cached state already matches. Any state change
+// (texture switch, tint mode, rotation or a full buffer) falls back to C2D_DrawImage,
+// which updates citro2d's state and keeps flush ordering intact.
+//
+// The layout mirrors citro2d 1.7.0 source/internal.h. It is checked against the live
+// context before every fast append, so a different libcitro2d falls back safely.
+namespace glyphfast {
+struct Vertex { float pos[3]; float texcoord[2]; float ptcoord[2]; u32 color; };
+struct Context {
+	DVLB_s *shader;
+	shaderProgram_s program;
+	C3D_AttrInfo attrInfo;
+	C3D_BufInfo bufInfo;
+	C3D_ProcTex ptBlend;
+	C3D_ProcTex ptCircle;
+	C3D_ProcTexLut ptBlendLut;
+	C3D_ProcTexLut ptCircleLut;
+	u32 sceneW, sceneH;
+	Vertex *vtxBuf;
+	u16 *idxBuf;
+	size_t vtxBufSize, vtxBufPos, idxBufSize, idxBufPos, idxBufLastPos;
+	u32 flags;
+	C3D_Mtx projMtx, mdlvMtx;
+	C3D_Tex *curTex;
+	u32 fadeClr;
+};
+extern "C" Context __C2Di_Context;
+enum {
+	Active = 1u << 0, DirtyAny = (1u << 1) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5),
+	ModeShift = 8, ModeMask = 0xfu << ModeShift, ModeImageSolid = 3u << ModeShift,
+	TintShift = 16, TintMask = 0xfu << TintShift,
+};
+// C2D_Init(8192) sizes (see main): 4 vertices and 6 indices per object.
+constexpr size_t VTX_CAP = 4u * 8192u, IDX_CAP = 6u * 8192u;
+inline bool append(C3D_Tex *tex, float x, float y, float w, float h, float u0, float v0, float u1, float v1, u32 color) {
+	Context &c = __C2Di_Context;
+	if (!(c.flags & Active) || c.vtxBufSize != VTX_CAP || c.idxBufSize != IDX_CAP || !c.shader || !c.vtxBuf || !c.idxBuf) return false;
+	const u32 mode = (c.flags & TintMask) >> (TintShift - ModeShift);
+	if (mode != ModeImageSolid || (c.flags & ModeMask) != mode || (c.flags & DirtyAny) || c.curTex != tex) return false;
+	if (c.idxBufSize - c.idxBufPos < 6 || c.vtxBufSize - c.vtxBufPos < 4) return false;
+	const u16 base = (u16)c.vtxBufPos;
+	Vertex *v = &c.vtxBuf[base];
+	auto put = [&](Vertex &o, float px, float py, float pu, float pv) {
+		o.pos[0] = px; o.pos[1] = py; o.pos[2] = 0.f;
+		o.texcoord[0] = pu; o.texcoord[1] = pv;
+		o.ptcoord[0] = 0.f; o.ptcoord[1] = 1.f; // C2D_PlainImageTint(color, 1.0f)
+		o.color = color;
+	};
+	put(v[0], x, y, u0, v0); put(v[1], x + w, y, u1, v0);
+	put(v[2], x, y + h, u0, v1); put(v[3], x + w, y + h, u1, v1);
+	u16 *i = &c.idxBuf[c.idxBufPos];
+	i[0] = base; i[1] = base + 2; i[2] = base + 1; i[3] = base + 1; i[4] = base + 2; i[5] = base + 3;
+	c.vtxBufPos += 4; c.idxBufPos += 6;
+	return true;
+}
+} // namespace glyphfast
+
 void plat_glyph(int sx, int sy, int sw, int sh, float x, float y, float scx, float scy, float rot, uint32_t rgba) {
 	if (!fontOk) return;
 	ZOOM_XY(x, y); { float z = ZOOM_S(); scx *= z; scy *= z; }
@@ -489,6 +557,13 @@ void plat_glyph(int sx, int sy, int sw, int sh, float x, float y, float scx, flo
 	C2D_DrawParams p;
 	p.pos.x = curVX + x * curScale; p.pos.y = curVY + y * curScale; p.pos.w = sw * scx * curScale; p.pos.h = sh * scy * curScale;
 	p.center.x = 0; p.center.y = 0; p.depth = 0; p.angle = rot;
+	if (rot == 0.f && p.pos.w > 0.f && p.pos.h > 0.f &&
+	    glyphfast::append(&fontTex, p.pos.x, p.pos.y, p.pos.w, p.pos.h, st.left, st.top, st.right, st.bottom, toC2D(rgba))) {
+#ifdef CELESTE_DEBUG
+		g_fastGlyphs++;
+#endif
+		return;
+	}
 	C2D_ImageTint it; C2D_PlainImageTint(&it, toC2D(rgba), 1.0f);
 	C2D_DrawImage(img, &p, &it);
 }
@@ -505,6 +580,13 @@ void plat_glyph_hi(int sx, int sy, int sw, int sh, float x, float y, float dw, f
 	C2D_DrawParams p;
 	p.pos.x = curVX + x * curScale; p.pos.y = curVY + y * curScale; p.pos.w = dw * curScale; p.pos.h = dh * curScale;
 	p.center.x = 0; p.center.y = 0; p.depth = 0; p.angle = rot;
+	if (rot == 0.f && p.pos.w > 0.f && p.pos.h > 0.f &&
+	    glyphfast::append(&fontHiTex, p.pos.x, p.pos.y, p.pos.w, p.pos.h, st.left, st.top, st.right, st.bottom, toC2D(rgba))) {
+#ifdef CELESTE_DEBUG
+		g_fastGlyphs++;
+#endif
+		return;
+	}
 	C2D_ImageTint it; C2D_PlainImageTint(&it, toC2D(rgba), 1.0f);
 	C2D_DrawImage(img, &p, &it);
 }
@@ -2328,6 +2410,22 @@ struct Bench {
 	char worstRoom[16] = ""; double worstFrame = 0;
 };
 static Bench bench;
+// Rolling window for the debug `prof <name>` autorun command. The bottom console only
+// shows the latest frame; this records the shape of a whole window (spikes included).
+struct ProfWindow {
+	long n = 0, slow = 0, verySlow = 0;
+	Stat frame, update, audio, build, wait, end;
+	double maxDraws = 0;
+	void add(double frameMs, double updMs, double audMs, double buildMs, double waitMs, double endMs) {
+		n++; frame.add(frameMs); update.add(updMs); audio.add(audMs); build.add(buildMs); wait.add(waitMs); end.add(endMs);
+		if (frameMs > 17.5) slow++;
+		if (frameMs > 34.0) verySlow++;
+		if ((double)drawCalls > maxDraws) maxDraws = drawCalls;
+	}
+	void reset() { *this = ProfWindow(); }
+};
+static ProfWindow dp;
+static bool dpSkipFrame = false; // the frame that executes `prof` includes the SD write
 
 static void benchStart(const char *tas = "tas_ch1.bin", int skip = TAS_SKIP) {
 	g_dbgSfxLoads = 0; g_dbgSfxBytes = 0; g_dbgSfxMs = g_dbgSfxMaxMs = 0;
@@ -2444,6 +2542,7 @@ static bool autoStep(Input &in) { // true: skip this frame's game_update (waitin
 		else if (!strcmp(c1, "heartnow")) game_debug_heartnow();
 		else if (!strcmp(c1, "heart")) game_debug_heart(); // spawn a HeartGem above the player
 		else if (!strcmp(c1, "tp")) { int x = 0, y = 0; sscanf(ln, "tp %d %d", &x, &y); game_debug_teleport(x, y); }
+		else if (!strcmp(c1, "ui")) { char arg[64] = ""; sscanf(ln, "ui %*s %63s", arg); game_debug_ui(atoi(c2), arg[0] ? arg : nullptr); } // debug harness: enter a front-end screen directly
 		else if (!strcmp(c1, "bench")) { int skip = 0; sscanf(ln, "bench %*s %d", &skip); benchStart(c2, skip); return false; }
 #ifdef CELESTE_REMOTE
 		else if (!strcmp(c1, "pipesplit")) hsPipe = atoi(c2) != 0;
@@ -2456,11 +2555,21 @@ static bool autoStep(Input &in) { // true: skip this frame's game_update (waitin
 			char path[128]; snprintf(path, sizeof path, "sdmc:/3ds/prof_%s.txt", c2);
 #endif
 			char rb[1024]; game_rprof_report(rb, sizeof rb);
-			FILE *f = fopen(path, "w"); if (f) { char st[256]; game_status(st, sizeof st); fputs(st, f); if (gdFrames > 0) fprintf(f, "\nframes %.0f upd %.3f build %.3f gpu %.3f frame avg %.2f max %.2f ms draws %d quads %d pageSw %d\nphases %s\n", gdFrames, gdUpd / gdFrames, gdBuild / gdFrames, gdGpu / gdFrames, gdFrame / gdFrames, gdFrameMax, drawCalls, g_dbgQuads, g_dbgPageSw, rb); fclose(f); }
+			FILE *f = fopen(path, "w"); if (f) {
+				char st[256]; game_status(st, sizeof st); fputs(st, f);
+				if (gdFrames > 0) fprintf(f, "\nframes %.0f upd %.3f build %.3f gpu %.3f frame avg %.2f max %.2f ms draws %d quads %d pageSw %d\n", gdFrames, gdUpd / gdFrames, gdBuild / gdFrames, gdGpu / gdFrames, gdFrame / gdFrames, gdFrameMax, drawCalls, g_dbgQuads, g_dbgPageSw);
+				if (dp.n) fprintf(f, "window frames %ld | >17.5ms %ld (>34ms %ld)\n  frame  avg %.2f max %.2f\n  update avg %.2f max %.2f\n  audio  avg %.2f max %.2f\n  build  avg %.2f max %.2f\n  wait   avg %.2f max %.2f\n  end    avg %.2f max %.2f\n  draws  max %.0f\n",
+					dp.n, dp.slow, dp.verySlow, dp.frame.avg(), dp.frame.max, dp.update.avg(), dp.update.max, dp.audio.avg(), dp.audio.max,
+					dp.build.avg(), dp.build.max, dp.wait.avg(), dp.wait.max, dp.end.avg(), dp.end.max, dp.maxDraws);
+				fprintf(f, "glyph fast path: %ld quads this frame\n", g_fastGlyphs);
+				fprintf(f, "phases %s\n", rb); fclose(f);
+			}
 			#ifdef CELESTE_REMOTE
 			if (FILE *pf = fopen(path, "a")) { fputs("\n== hardware frame window\n", pf); hsReport(pf); static char eb[4096]; game_eprof_report(eb, sizeof eb); fputs(eb, pf); fclose(pf); }
 #endif
 			gdFrames = gdUpd = gdBuild = gdGpu = gdFrame = gdFrameMax = 0;
+			dp.reset();
+			dpSkipFrame = true;
 		}
 		else if (!strcmp(c1, "tas")) { int skip = 0; sscanf(ln, "tas %*s %d", &skip); if (game_tas_load(c2, false)) game_tas_set_cursor(skip); }
 #ifdef CELESTE_REMOTE
@@ -2637,7 +2746,7 @@ int main() {
 #endif
 	u64 lastSec = osGetTime(); int frames = 0; double fps = 0;
 	u64 lastFrame = svcGetSystemTick();
-	double updMs = 0, buildMs = 0, gpuMs = 0, audMs = 0;
+	double updMs = 0, buildMs = 0, gpuMs = 0, audMs = 0, waitMs = 0, endMs = 0;
 	int bottomTimer = 0;
 #endif
 	bool resumed = false; // this iteration is the first after sleep / HOME
@@ -2749,7 +2858,7 @@ int main() {
 		}
 
 #ifdef CELESTE_DEBUG
-		g_dbgQuads = g_dbgPageSw = g_dbgTinted = 0; dbgLastPage = -1;
+		g_dbgQuads = g_dbgPageSw = g_dbgTinted = 0; g_fastGlyphs = 0; dbgLastPage = -1;
 #endif
 #ifdef CELESTE_REMOTE
 		remotePhase("pages");
@@ -2772,7 +2881,13 @@ int main() {
 			C3D_FrameBegin(0); hsVsyncMs = hsMs(b - a); hsFenceMs = hsMs(c - b);
 		}
 #else
+#ifdef CELESTE_DEBUG
+		u64 dbgPreBegin = svcGetSystemTick();
+#endif
 		C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+#ifdef CELESTE_DEBUG
+		waitMs = ms(svcGetSystemTick() - dbgPreBegin);
+#endif
 #endif
 		rtInFrame = true;
 		// FrameBegin has waited for the previous screen swap. Keep the lower LCD monoscopic.
@@ -2829,7 +2944,13 @@ int main() {
 #ifdef CELESTE_REMOTE
 		remotePhase("frame_end");
 #endif
+#ifdef CELESTE_DEBUG
+		u64 dbgPreEnd = svcGetSystemTick();
+#endif
 		C3D_FrameEnd(0); rtInFrame = false; rtFlushFree();
+#ifdef CELESTE_DEBUG
+		endMs = ms(svcGetSystemTick() - dbgPreEnd);
+#endif
 #ifdef CELESTE_REMOTE
 		hsEndMs = hsMs(svcGetSystemTick() - hsEndT);
 #endif
@@ -2841,6 +2962,8 @@ int main() {
 		u64 now = svcGetSystemTick();
 		double frameMs = ms(now - lastFrame); lastFrame = now;
 		if (!autoRun.waitAck) { gdFrames++; gdUpd += updMs; gdBuild += buildMs; gdGpu += gpuMs; gdFrame += frameMs; if (frameMs > gdFrameMax) gdFrameMax = frameMs; }
+		if (!autoRun.waitAck && !resumed && !dpSkipFrame) dp.add(frameMs, updMs, audMs, buildMs, waitMs, endMs);
+		dpSkipFrame = false;
 #ifdef CELESTE_REMOTE
 		{
 			static bool hsPrevBot = false; // C3D_GetDrawingTime read here is the previous frame's

@@ -59,12 +59,12 @@ struct TextMenu : OwEntity {
 		}
 		Option *Change(std::function<void(int)> f) { OnValueChange = f; return this; }
 		void Added() override { Container->InnerContent = TwoColumn; }
-		void change(int dir) { PreviousIndex = Index; Index += dir; lastDir = dir; wigglers[ValueWiggler].start(); if (OnValueChange) OnValueChange(Values[Index].second); }
+		void change(int dir) { PreviousIndex = Index; Index += dir; lastDir = dir; wigglers[ValueWiggler].start(); Container->layoutDirty = true; if (OnValueChange) OnValueChange(Values[Index].second); }
 		void LeftPressed() override { if (Index > 0) { /* Audio button_toggle_off */ change(-1); } }
 		void RightPressed() override { if (Index < (int)Values.size() - 1) { /* Audio button_toggle_on */ change(1); } }
 		void ConfirmPressed() override {
 			if (Values.size() == 2) {
-				PreviousIndex = Index; Index = 1 - Index; lastDir = Index == 1 ? 1 : -1;
+				PreviousIndex = Index; Index = 1 - Index; lastDir = Index == 1 ? 1 : -1; Container->layoutDirty = true;
 				wigglers[ValueWiggler].start();
 				if (OnValueChange) OnValueChange(Values[Index].second);
 			}
@@ -120,6 +120,7 @@ struct TextMenu : OwEntity {
 	std::function<void()> OnESC, OnCancel, OnUpdate, OnPause, OnClose;
 	bool AutoScroll = true; float ownRaw = 0.f;
 	float Width = 0, Height = 0, LeftColumnWidth = 0, RightColumnWidth = 0;
+	bool layoutDirty = true;
 
 	Item *Current() { return (items.empty() || Selection < 0) ? nullptr : items[Selection]; }
 	float ScrollableMinSize() { return 1080.f - 300.f; }
@@ -141,6 +142,7 @@ struct TextMenu : OwEntity {
 		item->SelectWiggler = addWiggler(0.25f, 3.f);
 		wigglers[item->ValueWiggler].useRaw = wigglers[item->SelectWiggler].useRaw = true;
 		if (Selection == -1) FirstSelection();
+		layoutDirty = true;
 		RecalculateSize();
 		item->Added();
 		return this;
@@ -179,6 +181,7 @@ struct TextMenu : OwEntity {
 		for (Item *i : items) if (i->Visible) Height += i->Height() + ItemSpacing;
 		Height -= ItemSpacing;
 		Width = fmaxf(MinWidth, LeftColumnWidth + RightColumnWidth);
+		layoutDirty = false;
 	}
 	float GetYOffsetOf(Item *item) {
 		if (!item) return 0.f;
@@ -193,7 +196,7 @@ struct TextMenu : OwEntity {
 	void update() override;
 	void render() override {
 		if (!Visible) return;
-		RecalculateSize();
+		if (layoutDirty) RecalculateSize();
 		float vx = px - JustifyX * Width, vy = py - JustifyY * Height, y2 = vy;
 		bool flag = false;
 		for (Item *i : items) if (i->Visible) {

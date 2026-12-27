@@ -238,7 +238,7 @@ bool plat_mus_init() {
 			LightSemaphore_Init(&g_jobSem, 0, 64); LightLock_Init(&g_jobLock);
 			g_jobQuit = false; g_jobHead = g_jobTail = 0;
 			s32 prio = 0x30; svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
-			if (g_mpackW) g_mthread = threadCreate(musWorker, nullptr, 16 * 1024, prio + 1 > 0x3F ? 0x3F : prio + 1, -2, false);
+			if (g_mpackW) g_mthread = audioWorker(musWorker, 16 * 1024, prio + 1 > 0x3F ? 0x3F : prio + 1);
 			plat_log("audio: music from %s (%s)\n", dir, g_mthread ? "streamed on a worker thread" : "worker thread FAILED, main thread reads");
 			return true;
 		}
@@ -277,13 +277,37 @@ int plat_mus_start(int ev, float vol, const uint32_t *phash, const float *pval, 
 	e.np = 0;
 	for (int i = 0; i < np && i < 6; i++) { e.ph[e.np] = phash[i]; e.pv[e.np] = pval[i]; e.np++; }
 	e.t.clear(); e.t.resize(d.nTracks);
+	// The 24 DSP channels are shared with SFX. Very layered events (Mirror Temple's
+	// mirror theme: 12 stereo stems, Farewell cassette rooms: 13) used to take all
+	// channels or fail outright. Cap music at MUSIC_CHANNEL_CAP; if the event still
+	// needs more, collapse the least important stereo stems to a centred mono channel.
+	int chNeed = 0;
+	for (int k = 0; k < d.nTracks; k++) {
+		MTrack &t = e.t[k];
+		t.def = &g_mtrk[d.firstTrack + k]; t.stem = (int)t.def->stem;
+		t.nch = g_mstem[t.stem].ch;
+		t.target = trackTarget(e, t);
+		chNeed += t.nch;
+	}
+	int monoStems = 0;
+	while (chNeed > MUSIC_CHANNEL_CAP) {
+		int pick = -1; bool pickSilent = false; float pickBase = 0.f;
+		for (int k = 0; k < d.nTracks; k++) {
+			MTrack &t = e.t[k];
+			if (g_mstem[t.stem].ch != 2 || t.nch != 2) continue;
+			const bool silent = t.target <= 1e-4f;
+			if (pick < 0 || (silent && !pickSilent) || (silent == pickSilent && t.def->base < pickBase)) {
+				pick = k; pickSilent = silent; pickBase = t.def->base;
+			}
+		}
+		if (pick < 0) break;
+		e.t[pick].nch = 1; chNeed--; monoStems++;
+	}
+	if (monoStems) plat_log("audio: music %d needs more DSP channels; %d stem(s) centred mono (%d channels)\n", ev, monoStems, chNeed);
 	bool ok = true;
 	for (int k = 0; k < d.nTracks && ok; k++) {
 		MTrack &t = e.t[k];
-		t.def = &g_mtrk[d.firstTrack + k];
-		t.stem = (int)t.def->stem;
 		const MStem &s = g_mstem[t.stem];
-		t.nch = s.ch;
 		int chs[2];
 		if (!allocChannelsLow(t.nch, chs)) { ok = false; break; }
 		for (int c = 0; c < t.nch; c++) {

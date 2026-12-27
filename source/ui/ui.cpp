@@ -16,6 +16,8 @@ std::vector<Glyph> glyphs, glyphsHi; // glyphsHi: the same glyphs (same order) i
 bool uiHires = false;     // the Overworld UI draws in 400x225 units with the hi-res font
 static const Glyph *asciiGlyph[128];
 static std::unordered_map<uint32_t, const Glyph *> otherGlyph; // the glyphs from 128 up
+static std::vector<uint16_t> glyphLut; // direct BMP lookup: menus resolve thousands of glyphs per frame
+static const uint16_t GLYPH_NONE = 0xFFFFu;
 int fontLine = 64;
 void loadFont() {
 	size_t n; uint8_t *d = plat_load("font.bin", &n);
@@ -29,7 +31,19 @@ void loadFont() {
 	}
 	free(d);
 	for (const Glyph &g : glyphs) if (g.id < 128) asciiGlyph[g.id] = &g;
-	otherGlyph.clear(); for (const Glyph &g : glyphs) if (g.id >= 128) otherGlyph.emplace(g.id, &g); // (emplace keeps the first of a repeated id, as the old search did)
+	otherGlyph.clear();
+	if (glyphs.size() < GLYPH_NONE) {
+		glyphLut.assign(0x10000u, GLYPH_NONE);
+		for (size_t i = 0; i < glyphs.size(); i++) {
+			uint32_t id = glyphs[i].id;
+			if (id < 128) continue;
+			if (id < glyphLut.size()) { if (glyphLut[id] == GLYPH_NONE) glyphLut[id] = (uint16_t)i; }
+			else otherGlyph.emplace(id, &glyphs[i]); // (keeps the first of a repeated id)
+		}
+	} else {
+		glyphLut.clear();
+		for (const Glyph &g : glyphs) if (g.id >= 128) otherGlyph.emplace(g.id, &g);
+	}
 	if (uint8_t *h = plat_load("font_hi.bin", &n)) { // u16 count, pageW, pageH; per glyph u32 id, u16 x, y, w, h
 		Reader hr(h, n); int hc = hr.get<uint16_t>(); hr.get<uint16_t>(); hr.get<uint16_t>();
 		if (hc == cnt) { glyphsHi.resize(hc); for (Glyph &g : glyphsHi) { g.id = hr.get<uint32_t>(); g.x = hr.get<uint16_t>(); g.y = hr.get<uint16_t>(); g.w = hr.get<uint16_t>(); g.h = hr.get<uint16_t>(); g.xo = g.yo = g.xadv = 0; } }
@@ -38,6 +52,7 @@ void loadFont() {
 }
 const Glyph *glyphFor(uint32_t c) {
 	if (c < 128) return asciiGlyph[c];
+	if (!glyphLut.empty() && c < glyphLut.size()) { uint16_t i = glyphLut[c]; return i == GLYPH_NONE ? nullptr : &glyphs[i]; }
 	auto it = otherGlyph.find(c); // accented and other non-ASCII letters: every one of them in a translated line, each frame
 	return it == otherGlyph.end() ? nullptr : it->second;
 }
@@ -120,7 +135,18 @@ static void langLoad() {
 }
 void langSave() { uint8_t b[3] = {'L', 'G', (uint8_t)langIndex}; saveWrite(LANG_SLOT, b, 3); }
 const char *dialogPath() { langLoad(); return LANGS[langIndex].file; }
-bool langAvailable(int i) { if (i == 0) return true; if (i == LANG_ZH && (glyphsHi.empty() || !glyphFor(U'中'))) return false; size_t n = 0; uint8_t *d = plat_load(LANGS[i].file, &n); if (!d) return false; free(d); return true; }
+bool langAvailable(int i) {
+	if (i == 0) return true;
+	if (i < 0 || i >= LANG_COUNT) return false;
+	if (i == LANG_ZH && glyphsHi.empty()) return false; // font not loaded yet: do not cache a false answer
+	static int8_t cached[LANG_COUNT] = {}; // 0 unknown, 1 available, -1 missing
+	if (cached[i]) return cached[i] > 0;
+	bool ok = true;
+	if (i == LANG_ZH) ok = glyphFor(U'中') != nullptr;
+	else ok = plat_asset_exists(LANGS[i].file);
+	cached[i] = ok ? 1 : -1;
+	return ok;
+}
 const char *fitLabel(int i) {
 	static const char *const en[] = {"Fill backdrop", "Stretch", "As is", "Crop"};
 	static const char *const zh[] = {"背景", "全屏", "原大小", "等比放大"};
