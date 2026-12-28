@@ -2,7 +2,7 @@
 //
 // music.idx / music.pack come from tools/audio/music_pack.py (sdmc:/3ds/celeste3ds/audio/ or romfs:/audio/). A music event is
 // a set of synchronised stem tracks (DSP-ADPCM, one mono stream per channel) streamed in 0.5 s chunks from
-// the SD card into triple-buffered ndsp wave buffers; per-track gains follow the event's parameters.
+// the SD card into five-slot ndsp wave buffers; per-track gains follow the event's parameters.
 
 namespace {
 
@@ -26,7 +26,7 @@ std::vector<MEv> g_mev;
 std::vector<MTrk> g_mtrk;
 FILE *g_mpack = nullptr;
 
-constexpr int MUSIC_SLOTS = 3;
+constexpr int MUSIC_SLOTS = 5;
 // Only the reader thread accesses these windows. One seek covers ~32 s at 32 kHz.
 struct HistoryWindow {
 	uint32_t first = 0, count = 0;
@@ -38,6 +38,9 @@ struct MTrack {
 	MChan c[2];
 	uint32_t nextChunk = 0;
 	int writeSlot = 0;
+	FILE *stream = nullptr;
+	bool triedStream = false;
+	uint32_t streamChunk = 0;
 	HistoryWindow history[2];
 	float gain = 0;       // current (smoothed) gain
 	float target = 0;
@@ -71,7 +74,7 @@ Thread g_mthread = nullptr;
 MTrack *g_streams[MUSIC_CHANNEL_CAP] = {}, *g_reading = nullptr;
 bool g_streamQuit = false;
 struct MusicStats {
-	unsigned reads = 0, errors = 0, empty = 0;
+	unsigned reads = 0, errors = 0, empty = 0, sequential = 0, fallback = 0;
 	u64 maxReadMs = 0;
 } g_musicStats;
 
@@ -101,6 +104,35 @@ bool hasData(const MTrack &t) {
 	return false;
 }
 
+// Optional SD overlay. Each file starts with its exact CAM1 stem record,
+// followed by [history, samples] for each channel in playback order.
+static bool readStream(MTrack &t, const MStem &s, uint32_t k, uint32_t start, uint32_t bytes, int slot) {
+	if (!t.triedStream) {
+		t.triedStream = true;
+		char path[96];
+		snprintf(path, sizeof path, "sdmc:/3ds/celeste3ds/audio/streams/%d.mus", t.stem);
+		t.stream = fopen(path, "rb");
+		if (!t.stream) return false;
+		MStem header;
+		if (fread(&header, sizeof header, 1, t.stream) != 1 || memcmp(&header, &s, sizeof s)) return false;
+	}
+	if (!t.stream) return false;
+	if (k != t.streamChunk) {
+		long pos = sizeof(MStem) + s.ch * (4u * k + start / 14u * 8u);
+		if (fseek(t.stream, pos, SEEK_SET)) return false;
+	}
+	for (int c = 0; c < t.nch; c++) {
+		HistoryWindow &w = t.history[c];
+		w.first = k; w.count = 0;
+		if (fread(w.data[0], 4, 1, t.stream) != 1 ||
+		    fread(t.c[c].buf[slot], 1, bytes, t.stream) != bytes) return false;
+	}
+	// A stereo stem folded down to one DSP channel skips its second half.
+	if (t.nch < s.ch && fseek(t.stream, 4 + bytes, SEEK_CUR)) return false;
+	t.streamChunk = k + 1;
+	return true;
+}
+
 // Called under g_streamLock. Only the reader touches history and sample
 // bytes in a free slot. Resume and teardown serialize with DSP submission.
 bool refill(MTrack &t) {
@@ -112,9 +144,16 @@ bool refill(MTrack &t) {
 	g_reading = &t;
 	LightLock_Unlock(&g_streamLock);
 	const u64 begin = osGetTime();
+	const bool streamed = readStream(t, s, k, start, bytes, slot);
+	if (!streamed && t.stream) {
+		fclose(t.stream); t.stream = nullptr;
+		g_musicStats.fallback++;
+	}
+	if (streamed) g_musicStats.sequential++;
 	bool ok = true;
 	for (int c = 0; c < t.nch; c++) {
 		u8 *buf = t.c[c].buf[slot];
+		if (streamed) { DSP_FlushDataCache(buf, bytes); continue; }
 		long off = (long)(s.off + (uint32_t)c * s.stride + (start / 14) * 8);
 		if (fseek(g_mpack, off, SEEK_SET) || fread(buf, 1, bytes, g_mpack) != bytes) { ok = false; break; }
 		DSP_FlushDataCache(buf, bytes);
@@ -177,6 +216,7 @@ void freeEvent(MEvent &e) {
 		LightLock_Lock(&g_streamLock);
 	}
 	LightLock_Unlock(&g_streamLock);
+	for (auto &t : e.t) if (t.stream) fclose(t.stream);
 	for (auto &t : e.t) for (int c = 0; c < t.nch; c++) {
 		MChan &mc = t.c[c];
 		if (mc.ch >= 0) { ndspChnWaveBufClear(mc.ch); g_chBusy[mc.ch] = false; }
@@ -260,8 +300,8 @@ void plat_mus_exit() {
 	}
 	if (g_mpack && g_musicStats.reads) {
 		if (FILE *f = fopen("sdmc:/3ds/celeste3ds/audio-stream.log", "w")) {
-			fprintf(f, "reads=%u errors=%u empty_before_refill=%u max_read_ms=%llu\n",
-				g_musicStats.reads, g_musicStats.errors, g_musicStats.empty, (unsigned long long)g_musicStats.maxReadMs);
+			fprintf(f, "reads=%u errors=%u empty_before_refill=%u sequential=%u fallback=%u max_read_ms=%llu\n",
+				g_musicStats.reads, g_musicStats.errors, g_musicStats.empty, g_musicStats.sequential, g_musicStats.fallback, (unsigned long long)g_musicStats.maxReadMs);
 			fclose(f);
 		}
 	}
@@ -334,7 +374,7 @@ int plat_mus_start(int ev, float vol, const uint32_t *phash, const float *pval, 
 			}
 			if (!ok) break;
 			ndspChnReset(mc.ch);
-			ndspChnSetInterp(mc.ch, NDSP_INTERP_LINEAR);
+			ndspChnSetInterp(mc.ch, outputInterp());
 			ndspChnSetRate(mc.ch, (float)s.rate);
 			ndspChnSetFormat(mc.ch, NDSP_FORMAT_MONO_ADPCM);
 			ndspChnSetAdpcmCoefs(mc.ch, (u16 *)s.coefs[c]);
@@ -423,7 +463,7 @@ void plat_mus_resume() {
 				MChan &mc = t.c[c];
 				ndspChnWaveBufClear(mc.ch);
 				ndspChnReset(mc.ch);
-				ndspChnSetInterp(mc.ch, NDSP_INTERP_LINEAR);
+				ndspChnSetInterp(mc.ch, outputInterp());
 				ndspChnSetRate(mc.ch, (float)s.rate);
 				ndspChnSetFormat(mc.ch, NDSP_FORMAT_MONO_ADPCM);
 				ndspChnSetAdpcmCoefs(mc.ch, (u16 *)s.coefs[c]);

@@ -218,7 +218,8 @@ void FsSlot::EnterFirstArea() {
 	fileSelect->ow->ShowInputUI = false;
 	addCoro(EnterFirstAreaRoutine());
 }
-Coro FsSlot::EnterResumeRoutine(int chapter, int side) { // FadeWipe(out) then LevelEnter.Go(session, fromSaveData: true)
+Coro FsSlot::EnterResumeRoutine(int chapter, int side) {
+	plat_prepare_chapter(); // FadeWipe(out) then LevelEnter.Go(session, fromSaveData: true)
 	Overworld *overworld = fileSelect->ow;
 	co_await sub(fileSelect->leave(nullptr));
 	co_await waitSeconds(0.3f);
@@ -227,6 +228,7 @@ Coro FsSlot::EnterResumeRoutine(int chapter, int side) { // FadeWipe(out) then L
 	overworld->pendingChapter = chapter; overworld->pendingSide = side; overworld->pendingMode = PENDING_START_CHAPTER;
 }
 Coro FsSlot::EnterFirstAreaRoutine() {
+	plat_prepare_chapter();
 	Overworld *overworld = fileSelect->ow;
 	co_await sub(fileSelect->leave(nullptr));
 	{ float d = overworld->Mountain->EaseCamera(0, areaViews[0].idle); co_await waitSeconds(d); } // yield return EaseCamera(..): waits its duration

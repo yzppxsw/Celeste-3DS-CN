@@ -518,7 +518,7 @@ struct Snow3D {
 	MountainModel *Model; float Range = 30.f; BTex snowTex; bool visible = true; float timeActive = 0;
 	Snow3D(MountainModel *model): Model(model) {
 		snowTex.tex = mtn.sharedTex("mtn_snow"); // OVR.Atlas["snow"]: the trimmed 134x126 image
-		for (int j = 0; j < 400; j++) particles.push_back(new Particle(this, 1.f));
+		for (int j = 0; j < (plat_low_power() ? 120 : 400); j++) particles.push_back(new Particle(this, 1.f));
 	}
 	~Snow3D() { for (Particle *p : particles) delete p; }
 	// BoundingFrustum.Contains(point) == Contains: strictly inside all six planes of view * perspective

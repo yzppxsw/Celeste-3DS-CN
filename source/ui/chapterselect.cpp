@@ -518,6 +518,7 @@ Coro OuiChapterPanel::SwapRoutine() {
 }
 Coro OuiChapterPanel::StartRoutine(std::string checkpoint) {
 	EnteringChapter = true;
+	plat_prepare_chapter();
 	ow->Maddy->Hide(false);
 	ow->Mountain->EaseCamera(AreaID, areaViews[AreaID].zoom, 1.f);
 	addCoro(EaseOut());

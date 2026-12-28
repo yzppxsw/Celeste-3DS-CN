@@ -219,6 +219,14 @@ void plat_img_free(int img);
 void plat3d_release();                                // frees every mountain texture and mesh (the Overworld is gone): a level needs the linear heap, the next Overworld reloads them
 int plat3d_texture(const char *name);                 // "mtn_terrain0"...: loads the converted texture, -1 if it is missing
 int plat3d_mesh(const float *xyzuv, int n);            // static triangle list of (x, y, z, u, v) for the MOUNTAIN modes (fog is derived from x, z)
+#ifdef __3DS__
+extern bool g_isNew3DS;
+inline bool plat_low_power() { return !g_isNew3DS; }
+void plat_prepare_chapter();
+#else
+inline bool plat_low_power() { return false; }
+inline void plat_prepare_chapter() {}
+#endif
 void plat_pages_map(int map);                       // the mapNames[] index of the map that starts (before plat_pages_area; per-room page residency, 3DS only)
 void plat_pages_room(int room);                     // a room of that map is entered: when the map runs in room mode (its pages do not fit the linear heap) the room's pages are swapped in
 void plat_pages_area(int area);                     // the AreaData id of the map that starts (10 = Farewell): gameplay atlas pages are resident per area (no-op on the host)

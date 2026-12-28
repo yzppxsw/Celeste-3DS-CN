@@ -83,6 +83,24 @@ struct Voice {
 };
 Voice g_voice[NCH];
 bool g_chBusy[NCH];
+bool g_headphones = false;
+ndspInterpType outputInterp() {
+	return g_headphones ? NDSP_INTERP_POLYPHASE : NDSP_INTERP_LINEAR;
+}
+
+// Change the final mix in place. Keep the source channels and queued samples
+// intact so plugging in headphones restores stereo at the current position.
+void updateAudioRoute(bool force) {
+	static unsigned poll = 0;
+	if (!force && ++poll < 12) return;
+	poll = 0;
+	bool plugged = false;
+	if (R_FAILED(DSP_GetHeadphoneStatus(&plugged))) plugged = osIsHeadsetConnected();
+	if (!force && plugged == g_headphones) return;
+	g_headphones = plugged;
+	ndspSetOutputMode(plugged ? NDSP_OUTPUT_STEREO : NDSP_OUTPUT_MONO);
+	for (int ch = 0; ch < NCH; ++ch) if (g_chBusy[ch]) ndspChnSetInterp(ch, outputInterp());
+}
 
 uint32_t fnv1a(const char *s) {
 	uint32_t h = 0x811C9DC5u;
@@ -204,7 +222,7 @@ bool plat_snd_init() {
 #endif
 	if (R_FAILED(r)) { plat_log("audio: dsp init failed 0x%08lx (sdmc:/3ds/dspfirm.cdc missing?)\n", r); return false; }
 	g_dspInit = true;
-	ndspSetOutputMode(NDSP_OUTPUT_STEREO);
+	updateAudioRoute(true);
 	// sdmc:/3ds/celeste3ds/audio/ wins, else romfs:/audio/; neither = the game runs silent
 	static const char *dirs[] = {
 #ifdef CELESTE_REMOTE
@@ -332,7 +350,7 @@ static void startVoice(Voice &v, CacheEnt *c, float vol, float pan, float pitch)
 	for (int i = 0; i < s.chans; i++) {
 		int ch = v.ch[i];
 		ndspChnReset(ch);
-		ndspChnSetInterp(ch, NDSP_INTERP_LINEAR);
+		ndspChnSetInterp(ch, outputInterp());
 		ndspChnSetRate(ch, s.rate * pitch);
 		ndspChnSetFormat(ch, NDSP_FORMAT_MONO_ADPCM);
 		ndspChnSetAdpcmCoefs(ch, (u16 *)s.coefs[i]);
@@ -386,6 +404,7 @@ void plat_snd_pause(int id, bool p) {
 void plat_set_volumes(float music, float sfx) { g_musVol = music < 0.f ? 0.f : music > 1.f ? 1.f : music; g_sfxVol = sfx < 0.f ? 0.f : sfx > 1.f ? 1.f : sfx; }
 void plat_snd_update() {
 	if (!g_ok) return;
+	updateAudioRoute(false);
 	plat_mus_update(1.0f / 60.0f);
 	for (auto &v : g_voice) {
 		if (!v.used || !v.pending) continue;
@@ -404,6 +423,7 @@ void plat_snd_update() {
 // looping SFX are restarted from their start, one-shot SFX (sub-second) are dropped, and every music stem is reconfigured and refilled (see plat_mus_resume).
 void plat_snd_resume() {
 	if (!g_ok) return;
+	updateAudioRoute(true);
 	for (auto &v : g_voice) {
 		if (!v.used || v.pending) continue;
 		CacheEnt *c = nullptr; for (auto &e : g_cache) if (e.snd == v.snd) { c = &e; break; }

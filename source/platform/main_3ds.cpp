@@ -2120,12 +2120,20 @@ static bool pgNoAsync[MAX_PAGES];
 static u64 pgT0[MAX_PAGES];
 static LightLock pgLock; static LightSemaphore pgSem; static Thread pgThread = nullptr; static bool pgInit = false; static int pgQ[64]; static unsigned pgHead = 0, pgTail = 0;
 static void pgPush(int i) { LightLock_Lock(&pgLock); pgQ[pgTail++ & 63] = i; LightLock_Unlock(&pgLock); LightSemaphore_Release(&pgSem, 1); }
+// Both profiles use the same atlas coordinates. The resident common sheet
+// gives an allocation hint; pgHeader checks each actual file before decode.
+static GPU_TEXCOLOR pageFormat() {
+	return pageRes[0] && pages[0].fmt == GPU_RGBA4 ? GPU_RGBA4 : GPU_RGBA8;
+}
+static u32 pageBytes(int i) {
+	return (pageFormat() == GPU_RGBA4 ? 2048u : 4096u) * (pageH[i] > 0 ? pageH[i] : 1024);
+}
 static bool pgHeader(FILE *f, int i) { // tex3ds header: u16 numSubTextures, u8 (w_log2-3 | (h_log2-3) << 3 | type << 6), u8 format, u8 mipmaps, 12 bytes per subtexture (stream at offset 17 for one), then the compressed data
 	u8 h[21]; if (!f || fread(h, 1, 21, f) != 21) return false;
 	unsigned ns = h[0] | (h[1] << 8), wl = h[2] & 7, hl = (h[2] >> 3) & 7; bool cube = (h[2] >> 6) & 1;
-	if (ns != 1 || cube || h[3] != 0 || h[4] != 0 || h[17] != 0x11) return false; // RGBA8, no mipmaps, one subtexture, LZ11 stream of exactly the texture
+	if (ns != 1 || cube || h[3] != pages[i].fmt || h[4] != 0 || (h[17] != 0x11 && h[17] != 0x10)) return false; // One LZ10/LZ11 texture without mipmaps
 	u32 sz = h[18] | (h[19] << 8) | (h[20] << 16);
-	return wl == 7 && (8 << hl) == pageH[i] && sz == 4096u * pageH[i];
+	return wl == 7 && (8 << hl) == pageH[i] && sz == pageBytes(i);
 }
 static void pgWorker(void *) {
 	for (;;) {
@@ -2135,11 +2143,11 @@ static void pgWorker(void *) {
 		pgSt[i] = PG_DEC;
 		char path[64]; snprintf(path, sizeof path, "gfx/page%d.t3x", i);
 		FILE *f = openTexture(path);
-		const u32 bytes = 4096u * pageH[i];
+		const u32 bytes = pageBytes(i);
 		bool ok = pgHeader(f, i) && fseek(f, 17, SEEK_SET) == 0 &&
 		          decompress(pages[i].data, bytes, decompressCallback_Stdio, f, 0);
 		if (f) fclose(f);
-		if (pgOnCore2 && ok) GSPGPU_FlushDataCache(pages[i].data, bytes);
+		if (pgOnCore2 && ok) ok = R_SUCCEEDED(GSPGPU_FlushDataCache(pages[i].data, bytes));
 		__dmb(); pgSt[i] = ok ? PG_DONE : PG_FAIL;
 	}
 }
@@ -2153,9 +2161,22 @@ static bool pgStart() { // the loader thread, made on first use; false: there is
 }
 static bool pgRequest(int i) {
 	int h = pageH[i];
-	if (h < 8 || h > 1024 || (h & (h - 1)) || !C3D_TexInit(&pages[i], 1024, h, GPU_RGBA8)) return false;
+	if (h < 8 || h > 1024 || (h & (h - 1)) || !C3D_TexInit(&pages[i], 1024, h, pageFormat())) return false;
 	pgT0[i] = svcGetSystemTick(); pgSt[i] = PG_DECQ; pgPush(i);
 	return true;
+}
+// Overlap the two shared gameplay sheets with the chapter/continue wipe.
+// Only use the spare core. Keep space for the mountain and transition targets.
+void plat_prepare_chapter() {
+#ifdef WORKERS_CORE2
+	if (pagePhase != 0 || !g_isNew3DS || !pgStart() || !pgOnCore2) return;
+	u32 budget = 6u << 20;
+	for (int i = 0; i < pageCount; i++) {
+		if (pageGroup[i] != 2 || pageMask[i] != 0x7ff || pageRes[i] || pgNoAsync[i] || pgSt[i] != PG_NONE) continue;
+		const u32 bytes = pageBytes(i);
+		if (bytes && bytes <= budget && linearSpaceFree() >= bytes + (6u << 20) && pgRequest(i)) budget -= bytes;
+	}
+#endif
 }
 void plat_pages_prefetch(int page) { // a textbox opens: start loading the group 3 page its portrait art is on (no-op unless it is not resident and not queued)
 	if (pagePhase != 1 || page < 0 || page >= pageCount || pageGroup[page] != 3 || pageRes[page] || pgNoAsync[page] || pgSt[page] != PG_NONE) return;
@@ -2199,7 +2220,7 @@ static void pfStep() { // main thread, once a frame
 	for (int k = 0; k < pageCount; k++) if (pgSt[k] != PG_NONE) return; // one at a time
 	const int i = pfList[pfNext++];
 	if (i >= pageCount || pageRes[i] || pgNoAsync[i]) return;
-	const u32 need = 1024u * 4u * (u32)(pageH[i] > 0 ? pageH[i] : 1024);
+	const u32 need = pageBytes(i);
 	if (linearSpaceFree() < need + PREFETCH_RESERVE || !pgStart()) return;
 	plat_log("prefetch page %d (%uK, linear free %uK)\n", i, (unsigned)(need >> 10), (unsigned)(linearSpaceFree() >> 10));
 	pgRequest(i);
@@ -2210,7 +2231,8 @@ static void pgPoll() { // main thread, once a frame
 	for (int i = 0; i < pageCount; i++) {
 		int st = pgSt[i]; __dmb(); // what the worker wrote before the state is read after it (it may run on another core)
 		if (st == PG_DONE) {
-			C3D_TexFlush(&pages[i]); C3D_TexSetFilter(&pages[i], GPU_NEAREST, GPU_NEAREST); pageRes[i] = true; pgSt[i] = PG_NONE;
+			if (!pgOnCore2) C3D_TexFlush(&pages[i]); // core 2 already flushed before PG_DONE
+			C3D_TexSetFilter(&pages[i], GPU_NEAREST, GPU_NEAREST); pageRes[i] = true; pgSt[i] = PG_NONE;
 			plat_log("page %d loaded in background in %.1f ms\n", i, ms(svcGetSystemTick() - pgT0[i]));
 		} else if (st == PG_FAIL) {
 			C3D_TexDelete(&pages[i]);
@@ -2333,8 +2355,8 @@ int plat_style_pages(const char *key, int count) { // every map start (stylegrou
 	if (r >= 0) styleKey = key;
 	if (pagePhase == 1 && pageMapIdx >= 0 && !roomMode) { // room mode only for a map whose pages do not fit the free linear heap (nothing changes where they fit: the New 3DS)
 		u32 need = 0; bool any = false;
-		for (int i = 0; i < pageCount; i++) if (pageGroup[i] == 2 && !pageRes[i] && pageWanted(i, 1)) { need += 1024u * 4u * (pageH[i] > 0 ? pageH[i] : 1024); bool w; if (pageRoomSel(i, &w)) any = true; }
-		if (any && need > (u32)linearSpaceFree()) { roomMode = true; plat_log("map %d: pages need %uK, %uK linear free: room mode\n", pageMapIdx, (unsigned)(need >> 10), (unsigned)(linearSpaceFree() >> 10)); }
+		for (int i = 0; i < pageCount; i++) if (pageGroup[i] == 2 && !pageRes[i] && pageWanted(i, 1)) { need += pageBytes(i); bool w; if (pageRoomSel(i, &w)) any = true; }
+		if (any && need + (g_isNew3DS ? 0u : PREFETCH_RESERVE) > (u32)linearSpaceFree()) { roomMode = true; plat_log("map %d: pages need %uK, %uK linear free: room mode\n", pageMapIdx, (unsigned)(need >> 10), (unsigned)(linearSpaceFree() >> 10)); }
 	}
 	if (pagesPending && pagePhase == 1 && !(roomMode && pageRoom < 0)) pagesCommit(1); // room mode: the pages follow the first plat_pages_room   // the atlas pages of the area follow the style pages
 	return r;
@@ -2871,7 +2893,7 @@ int main() {
 		const double hsPagesMs = hsMs(svcGetSystemTick() - hsPg); double hsVsyncMs = 0, hsFenceMs = 0, hsBotMs = -1, hsEndMs = 0;
 #endif
 		if (g_gfxError[0]) break; // a page or style import failed at boot or a map start: stop on the error screen below, never start a map with missing graphics (a demand load is not fatal: pagesDemand)
-		stereoPrepare(ok && game_stereo_allowed() ? osGet3DSliderState() : 0.f);
+		stereoPrepare(ok && g_isNew3DS && game_stereo_allowed() ? osGet3DSliderState() : 0.f);
 #ifdef CELESTE_REMOTE
 		remotePhase("frame_begin (waits for the GPU)");
 #endif
@@ -2926,16 +2948,18 @@ int main() {
 #endif
 		static unsigned botPhase = 0;
 #ifdef CELESTE_REMOTE
-		const u64 hsBotT = svcGetSystemTick(); const unsigned hsBotPhase = botPhase;
+		const u64 hsBotT = svcGetSystemTick();
 #endif
-		if (bottom && (botPhase++ & 1) == 0) { // the bottom screen: gameplay counters (cleared black outside gameplay), redrawn every second frame (30 Hz): a target that is not drawn is not transferred (C3D_FrameEnd), so the screen keeps showing its last picture
+		const unsigned botInterval = g_isNew3DS ? 2u : 3u;
+		const bool drawBottom = bottom && botPhase++ % botInterval == 0;
+		if (drawBottom) {
 			gpuPrepare(); screenClear(bottom, C3D_CLEAR_COLOR);
 			C2D_SceneBegin(bottom); C2D_ViewReset(); depth2D();
-			game_bottom_steps(2);
+			game_bottom_steps(botInterval);
 			if (ok) game_render_bottom();
 		}
 #ifdef CELESTE_REMOTE
-		if (bottom && (hsBotPhase & 1) == 0) hsBotMs = hsMs(svcGetSystemTick() - hsBotT);
+		if (drawBottom) hsBotMs = hsMs(svcGetSystemTick() - hsBotT);
 		HS_QUEUE(); const u64 hsEndT = svcGetSystemTick();
 #endif
 #ifdef GPU_READBACK

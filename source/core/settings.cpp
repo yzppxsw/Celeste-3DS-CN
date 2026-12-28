@@ -13,6 +13,7 @@ static uint32_t settingsCrc(const SettingsData &s) {
 void settingsLoad() { // Settings.Instance: defaults when the file is absent or damaged
 	if (settingsLoaded) return;
 	settingsLoaded = true;
+	if (plat_low_power()) settings.FxQuality = 1; // existing settings still take precedence
 	size_t n = 0; uint8_t *d = plat_save_read(SETTINGS_SLOT, &n);
 	if (!d) { settingsApplyVolumes(); return; }
 	if (n == sizeof(SettingsData) - 4 && !memcmp(d, "CLSE", 4)) { // version 3: the same fields without FxSet2 / FxVal2 / FxApprox (then pad), then its crc
