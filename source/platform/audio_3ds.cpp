@@ -59,14 +59,25 @@ FILE *g_packW = nullptr;                                 // the loader thread's 
 constexpr uint32_t INTRO_BYTES = 32u << 10;
 constexpr uint32_t INTRO_SAMPLES = INTRO_BYTES / 8 * 14;
 struct SfxJob { void *mem; uint32_t off, size; volatile int *flag; uint32_t introChannels; bool requested; uint32_t done = 0; u64 started = 0; };
-struct SfxStats { int worstSound = -1; unsigned worstIo = 0, worstDispatch = 0, ioSlow = 0, dispatchSlow = 0, requests = 0, immediate = 0, shortDelays = 0, overtakes = 0, early = 0, late = 0, worstBytes = 0, reads = 0, errors = 0, queueFull = 0, stolen = 0, dropped = 0, delayed = 0, warmed = 0; uint64_t maxReadMs = 0, cacheMisses = 0, maxReadyMs = 0; };
+struct SoundIncident {
+	PerfScene from, to;
+	int snd;
+	unsigned wait, io, dispatch;
+	const char *kind;
+};
+static SoundIncident incidents[512];
+static unsigned incidentCount;
+struct SfxStats {
+	unsigned otherMax = 0, playMax = 0, beginCount = 0;
+	int otherSound = -1, playSound = -1;
+	 int worstSound = -1; unsigned deferred = 0, stereoReclaims = 0, worstIo = 0, worstDispatch = 0, ioSlow = 0, dispatchSlow = 0, requests = 0, immediate = 0, shortDelays = 0, overtakes = 0, early = 0, late = 0, worstBytes = 0, reads = 0, errors = 0, queueFull = 0, stolen = 0, dropped = 0, delayed = 0, warmed = 0; uint64_t maxReadMs = 0, cacheMisses = 0, maxReadyMs = 0; };
 SfxStats g_sfxStats;
 SfxJob g_sfxq[64]; uint32_t g_sfxHead = 0, g_sfxTail = 0;
 LightSemaphore g_sfxSem; LightLock g_sfxLock; Thread g_sfxThread = nullptr; bool g_sfxQuit = false;
 void sfxWorker(void *) {
 	// Keep the partially read job in the queue. Consume one semaphore token
 	// per completed job, even when a short sound overtakes an ambience file.
-	constexpr uint32_t block = 32u << 10;
+	const uint32_t block = plat_low_power() ? INTRO_BYTES : INTRO_BYTES / 2;
 	uint32_t position = 0;
 	unsigned bypasses = 0;
 	for (;;) {
@@ -101,7 +112,7 @@ void sfxWorker(void *) {
 			uint32_t dst = head.done;
 			if (head.introChannels == 2) {
 				const uint32_t stride = head.size / 2;
-				if (head.done == INTRO_BYTES) dst = stride;
+				if (head.done >= INTRO_BYTES && head.done < 2 * INTRO_BYTES) dst = stride + head.done - INTRO_BYTES;
 				else if (head.done >= 2 * INTRO_BYTES && head.done < stride + INTRO_BYTES) {
 					dst -= INTRO_BYTES;
 					if (n > stride - dst) n = stride - dst;
@@ -153,6 +164,8 @@ struct Voice {
 	int snd = -1;
 	bool paused = false;
 	bool intro = false, splitLoop = false;
+	bool beginSound = false;
+	PerfScene request = {};
 	ndspWaveBuf wb[2], tail[2], repeat[2];
 	ndspAdpcmData ad[2];
 };
@@ -202,7 +215,7 @@ CacheEnt *cacheGet(int snd, bool requested = false) {
 			it->stamp = ++g_stamp;
 			if (requested && it->flag && __atomic_load_n(it->flag, __ATOMIC_ACQUIRE) == 1) {
 				LightLock_Lock(&g_sfxLock);
-				for (uint32_t n = 1; n < g_sfxTail - g_sfxHead; ++n) {
+				for (uint32_t n = 0; n < g_sfxTail - g_sfxHead; ++n) {
 					auto &job = g_sfxq[(g_sfxHead + n) & 63];
 					if (job.flag == it->flag) { job.requested = true; break; }
 				}
@@ -291,7 +304,14 @@ void warmMovement() {
 		"event:/ui/game/pause", "event:/ui/game/unpause",
 		"jump", "dash_red_left", "dash_red_right", "revive", "death", "predeath",
 		"dash_pink_left", "dash_pink_right", "jump_wall_left", "jump_wall_right",
-		"jump_climb_left", "jump_climb_right", "jump_super", "jump_superwall", "grab_letgo"
+		"jump_climb_left", "jump_climb_right", "jump_super", "jump_superwall", "grab_letgo",
+		"event:/game/general/key_get", "event:/game/general/strawberry_get",
+		"event:/game/general/diamond_touch", "event:/game/general/spring", "event:/game/general/touchswitch_any",
+		"event:/game/03_resort/platform_vert_start", "event:/game/03_resort/platform_vert_end",
+		"event:/game/03_resort/door_wood_open", "event:/game/03_resort/door_wood_close",
+		"event:/game/05_mirror_temple/redbooster_enter", "event:/game/05_mirror_temple/redbooster_dash",
+		"event:/game/05_mirror_temple/redbooster_end", "event:/game/05_mirror_temple/redbooster_reappear",
+		"event:/game/05_mirror_temple/swapblock_move"
 	};
 	// Frequent tile materials from the chapter .surf files, including hot/cold Core.
 	static const char *actions[] = {"footstep", "landing", "grab", "handhold"};
@@ -304,8 +324,8 @@ void warmMovement() {
 	char path[80];
 	unsigned i = warmIndex++;
 	const char *name = i < basic ? names[i] : actions[(i - basic) % kinds];
-	const bool ui = !strncmp(name, "event:/ui/", 10);
-	snprintf(path, sizeof path, "%s%s", ui ? "" : "event:/char/madeline/", name);
+	const bool fullPath = !strncmp(name, "event:/", 7);
+	snprintf(path, sizeof path, "%s%s", fullPath ? "" : "event:/char/madeline/", name);
 	int ev = plat_snd_find(path);
 	if (ev < 0) return;
 	static const uint32_t surface = fnv1a("surface_index");
@@ -314,7 +334,7 @@ void warmMovement() {
 	if (snd >= g_snd.size()) return;
 	const auto &s = g_snd[snd];
 	size_t bytes = s.stride * s.chans;
-	if (bytes > ((ui ? 192u : 128u) << 10)) return;
+	if (bytes > ((fullPath ? 192u : 128u) << 10)) return;
 	for (auto &c : g_cache) if (c.snd == (int)snd) {
 		if (i < basic || bytes <= (16u << 10)) c.frequent = true;
 		return;
@@ -398,7 +418,7 @@ void plat_prefetch_ambience(const char *path) {
 
 bool plat_snd_init() {
 	if (g_ok) return true;
-	g_sfxStats = {}; warmIndex = 0;
+	g_sfxStats = {}; warmIndex = incidentCount = 0;
 	Result r =
 #ifdef AUDIO_OPENDSP
 		opendspInit();
@@ -430,6 +450,7 @@ bool plat_snd_init() {
 		g_packW = fopen(packPath, "rb");
 		LightSemaphore_Init(&g_sfxSem, 0, 64); LightLock_Init(&g_sfxLock); g_sfxQuit = false; g_sfxHead = g_sfxTail = 0;
 		s32 prio = 0x30; svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+		if (g_packW && !plat_low_power()) setvbuf(g_packW, nullptr, _IOFBF, 16u << 10);
 		if (g_packW) g_sfxThread = audioWorker(sfxWorker, 16 * 1024, prio > 0x18 ? prio - 1 : prio);
 	}
 	if (g_ok && plat_snd_find("event:/char/dialogue/madeline") < 0) // a pack from the browser converter / an old render set: every textbox is silent
@@ -457,8 +478,21 @@ void plat_snd_exit() {
 				(unsigned)(cacheBudget() >> 10), g_sfxStats.warmed, g_sfxStats.delayed, g_sfxStats.stolen, g_sfxStats.dropped, g_sfxStats.queueFull, g_sfxStats.worstSound, g_sfxStats.worstBytes, g_sfxStats.early, g_sfxStats.late);
 			fprintf(f, "sfx_requests=%u immediate=%u short_delayed_50ms=%u priority_reads=%u\n",
 				g_sfxStats.requests, g_sfxStats.immediate, g_sfxStats.shortDelays, g_sfxStats.overtakes);
+			fprintf(f, "deferred_channels=%u stereo_reclaims=%u\n", g_sfxStats.deferred, g_sfxStats.stereoReclaims);
 			fprintf(f, "queue_read_ge50ms=%u dispatch_ge50ms=%u worst_queue_read_ms=%u worst_dispatch_ms=%u\n",
 				g_sfxStats.ioSlow, g_sfxStats.dispatchSlow, g_sfxStats.worstIo, g_sfxStats.worstDispatch);
+			fprintf(f, "max_except_start_ms=%u other_sound=%d same_room_play_max_ms=%u play_sound=%d deferred_start_count=%u incident_overflow=%u\n",
+			        g_sfxStats.otherMax, g_sfxStats.otherSound, g_sfxStats.playMax, g_sfxStats.playSound,
+			        g_sfxStats.beginCount, incidentCount > 512 ? incidentCount - 512 : 0);
+			for (unsigned i = incidentCount > 512 ? incidentCount - 512 : 0; i < incidentCount; ++i) {
+				const auto &r = incidents[i % 512];
+				fprintf(f, "incident=%s sound=%d frame=%u..%u from=%s,%d,%d to=%s,%d,%d crossed_load=%d",
+				        r.kind, r.snd, r.from.frame, r.to.frame, r.from.phase, r.from.map, r.from.room,
+				        r.to.phase, r.to.map, r.to.room, r.from.loadSerial != r.to.loadSerial);
+				if (r.wait) fprintf(f, " wait_ms=%u queue_read_ms=%u dispatch_ms=%u dominant=%s", r.wait, r.io, r.dispatch,
+				                    r.io > r.dispatch ? "queue_read" : r.io < r.dispatch ? "dispatch" : "mixed");
+				fputc('\n', f);
+			}
 			fclose(f);
 		}
 	}
@@ -495,42 +529,75 @@ bool plat_snd_info(int ev, bool *loop, bool *is3d, float *minD, float *maxD) {
 }
 
 static void startVoice(Voice &v, CacheEnt *c, float vol, float pan, float pitch);
+// Prefer an inaudible voice, then a single pair over two separate victims.
+static bool reclaimVoice(int needed) {
+	Voice *victim = nullptr;
+	int best = 100;
+	for (auto &v : g_voice) {
+		if (!v.used || v.loop || v.pending) continue;
+		if (voiceDone(v)) { releaseVoice(v); return true; }
+		int rank = (v.pvol <= 0.f ? 0 : 2) + (v.nch < needed);
+		if (!victim || rank < best || (rank == best && v.age < victim->age)) {
+			victim = &v;
+			best = rank;
+		}
+	}
+	if (!victim) return false;
+	if (needed == 2 && victim->nch == 2) ++g_sfxStats.stereoReclaims;
+	++g_sfxStats.stolen;
+	releaseVoice(*victim);
+	return true;
+}
+
+static bool acquireSfxChannels(Voice &v) {
+	const int count = g_snd[v.snd].chans;
+	while (!allocChannels(count, v.ch)) {
+		int free = 0, available = 0;
+		for (bool busy : g_chBusy) if (!busy) ++free;
+		for (const auto &other : g_voice)
+			if (other.used && !other.loop && !other.pending) available += other.nch;
+		if (free + available < count || !reclaimVoice(count - free)) {
+			++g_sfxStats.dropped;
+			releaseVoice(v);
+			return false;
+		}
+	}
+	v.nch = count;
+	for (int i = 0; i < count; ++i) g_chBusy[v.ch[i]] = true;
+	v.pending = false;
+	return true;
+}
+
 int plat_snd_start(int ev, float vol, float pan, float pitch, const uint32_t *phash, const float *pval, int np) {
 	if (!g_ok || ev < 0 || ev >= (int)g_ev.size()) return -1;
-	// reap finished voices first, then find a free slot (steal the oldest if none)
-	int slot = -1;
-	for (int i = 0; i < NCH; i++) if (g_voice[i].used && voiceDone(g_voice[i])) releaseVoice(g_voice[i]);
-	// the 24 DSP channels are shared with the music stems: when no voice or channel is free, the oldest playing one-shot sound gives its own up
-	// (FMOD has far more voices than the DSP, so the original never drops a new sound for a full mixer)
-	auto stealOldest = []() {
-		Voice *victim = nullptr;
-		for (auto &v : g_voice) if (v.used && !v.loop && !v.pending && (!victim || v.age < victim->age)) victim = &v;
-		if (victim) { g_sfxStats.stolen++; releaseVoice(*victim); }
-		return victim != nullptr;
-	};
-	for (;;) { for (int i = 0; i < NCH; i++) if (!g_voice[i].used) { slot = i; break; } if (slot >= 0 || !stealOldest()) break; }
-	if (slot < 0) { g_sfxStats.dropped++; return -1; }
+	for (auto &v : g_voice) if (v.used && voiceDone(v)) releaseVoice(v);
 	const EvRec &e = g_ev[ev];
 	int snd = soundVariant(e, phash, pval, np);
 	if (snd < 0) return -1;
 	const SndRec &s = g_snd[snd];
-	int chs[2];
 	++g_sfxStats.requests;
 	CacheEnt *c = cacheGet(snd, true);
 	if (!c) { g_sfxStats.dropped++; return -1; }
 	if (!plat_low_power() && c->size <= (16u << 10)) c->frequent = true;
-	while (!allocChannels(s.chans, chs)) if (!stealOldest()) { g_sfxStats.dropped++; return -1; }
+	int slot = -1;
+	do {
+		for (int i = 0; i < NCH; ++i) if (!g_voice[i].used) { slot = i; break; }
+	} while (slot < 0 && reclaimVoice(s.chans));
+	if (slot < 0) { ++g_sfxStats.dropped; return -1; }
 	c->refs++;
 	Voice &v = g_voice[slot];
 	static uint32_t ageCounter = 0;
-	v.used = true; v.intro = false; v.snd = snd; v.nch = s.chans; v.paused = false; v.pending = false; v.lp = 0.f; v.loop = (e.flags & 1) != 0; v.age = ++ageCounter;
+	v.used = true; v.intro = false; v.snd = snd; v.nch = 0; v.paused = false; v.pending = true; v.lp = 0.f; v.loop = (e.flags & 1) != 0; v.age = ++ageCounter;
 	v.pvol = vol; v.ppan = pan; v.ppitch = pitch; // kept for plat_snd_resume
-	for (int i = 0; i < s.chans; i++) { v.ch[i] = chs[i]; g_chBusy[chs[i]] = true; }
-	if (c->flag && __atomic_load_n(c->flag, __ATOMIC_ACQUIRE) != 0) { // still loading: hold the channels, start in plat_snd_update
-		v.pending = true; v.pendingAt = osGetTime(); v.pvol = vol; v.ppan = pan; v.ppitch = pitch;
-		for (int i = 0; i < 2; i++) memset(&v.wb[i], 0, sizeof v.wb[i]);
+	if (c->flag && __atomic_load_n(c->flag, __ATOMIC_ACQUIRE) != 0) {
+		// Pin the cache entry, but leave the DSP channels available until playback.
+		++g_sfxStats.deferred;
+		v.request = perfScene();
+		v.beginSound = e.hash == fnv1a("event:/ui/main/button_climb");
+		v.pendingAt = osGetTime();
 		return (int)((v.gen << 8) | (uint32_t)slot);
 	}
+	if (!acquireSfxChannels(v)) return -1;
 	++g_sfxStats.immediate;
 	startVoice(v, c, vol, pan, pitch);
 	return (int)((v.gen << 8) | (uint32_t)slot);
@@ -568,6 +635,7 @@ static void queueAmbienceTail(Voice &v, CacheEnt *c) {
 	v.intro = false;
 	for (int i = 0; i < v.nch; ++i) if (v.wb[i].status == NDSP_WBUF_DONE) {
 		++g_sfxStats.late;
+		incidents[incidentCount++ % 512] = {v.request, perfScene(), v.snd, 0, 0, 0, "late_tail"};
 		startVoice(v, c, v.pvol, v.ppan, v.ppitch);
 		return;
 	}
@@ -643,7 +711,7 @@ void plat_snd_pump_ready() {
 			v.intro = true;
 			++g_sfxStats.early;
 		}
-		v.pending = false;
+		if (!acquireSfxChannels(v)) continue;
 		u64 now = osGetTime(), readyMs = now > v.pendingAt ? now - v.pendingAt : 0;
 		// Acquire above publishes the worker timestamp. Clamp a completion just before pendingAt to zero.
 		int32_t wait = (int32_t)((uint32_t)c->flag[2] - (uint32_t)v.pendingAt);
@@ -651,7 +719,24 @@ void plat_snd_pump_ready() {
 		unsigned dispatch = (unsigned)readyMs - io;
 		if (io >= 50) ++g_sfxStats.ioSlow;
 		if (dispatch >= 50) ++g_sfxStats.dispatchSlow;
+		const PerfScene end = perfScene();
+		const bool crossed = v.request.loadSerial != end.loadSerial;
+		if (v.beginSound) ++g_sfxStats.beginCount;
+		else {
+			if (readyMs > g_sfxStats.otherMax) {
+				g_sfxStats.otherMax = (unsigned)readyMs;
+				g_sfxStats.otherSound = v.snd;
+			}
+			if (!crossed && v.request.map == end.map && v.request.room == end.room &&
+			    !strcmp(v.request.phase, "play") && !strcmp(end.phase, "play") && readyMs > g_sfxStats.playMax) {
+				g_sfxStats.playMax = (unsigned)readyMs;
+				g_sfxStats.playSound = v.snd;
+			}
+		}
 		if (readyMs >= 50) {
+			const char *kind = v.beginSound ? "start_button" : crossed ? "cross_load" :
+				v.request.map != end.map || v.request.room != end.room ? "room_change" : "wait";
+			incidents[incidentCount++ % 512] = {v.request, end, v.snd, (unsigned)readyMs, io, dispatch, kind};
 			++g_sfxStats.delayed;
 			if (c->size <= (16u << 10)) ++g_sfxStats.shortDelays;
 		}

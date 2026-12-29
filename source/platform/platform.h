@@ -223,12 +223,16 @@ int plat3d_mesh(const float *xyzuv, int n);            // static triangle list o
 extern bool g_isNew3DS;
 inline bool g_reduceDecor = false; // Set by frame timing, independent of the saved quality setting.
 inline bool plat_low_power() { return !g_isNew3DS; }
+float plat_slot_timer(bool begin);
+void plat_warm_shared_pages();
 void plat_prepare_chapter(int area, const char *map);
 void plat_load_mark(int map, int stage);
 void plat_prefetch_ambience(const char *path);
 #else
 inline constexpr bool g_reduceDecor = false;
 inline bool plat_low_power() { return false; }
+inline float plat_slot_timer(bool) { return 0.f; }
+inline void plat_warm_shared_pages() {}
 inline void plat_prepare_chapter(int, const char *) {}
 inline void plat_load_mark(int, int) {}
 inline void plat_prefetch_ambience(const char *) {}

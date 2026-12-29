@@ -82,7 +82,7 @@ bool FsSlot::highlighted() const { return fileSelect->SlotIndex == FileSlot; }
 bool FsSlot::selected() const { return fileSelect->SlotSelected && highlighted(); }
 
 OuiFileSelect::~OuiFileSelect() { for (FsSlot *s : Slots) delete s; }
-void OuiFileSelect::loadSlots() { // LoadThread (synchronous): if (UserIO.Open(Read)) { UserIO.Load for the three files; loadedSuccess = true } Loaded = true
+Coro OuiFileSelect::loadSlots() { // LoadThread: if (UserIO.Open(Read)) { UserIO.Load for the three files; loadedSuccess = true } Loaded = true
 #ifdef CELESTE_DEBUG
 	double all0 = plat_prof_us(), openMs = 0, readMs[3] = {0, 0, 0}, initMs[3] = {0, 0, 0};
 #endif
@@ -106,6 +106,7 @@ void OuiFileSelect::loadSlots() { // LoadThread (synchronous): if (UserIO.Open(R
 		initMs[i] = (plat_prof_us() - t1) / 1000.0;
 #endif
 		Slots[i] = slot;
+		if (i < 2) co_await waitFrame();
 	}
 #ifdef CELESTE_DEBUG
 	plat_log("file: loadSlots %.1f ms (open %.1f; read %.1f/%.1f/%.1f; init %.1f/%.1f/%.1f)\n", (plat_prof_us() - all0) / 1000.0, openMs,
@@ -118,9 +119,12 @@ Coro OuiFileSelect::enter(Oui *from) {
 	SlotSelected = false;
 	if (!Loaded) {
 		for (int i = 0; i < 3; i++) if (Slots[i]) { Slots[i]->deleteOnRemove = true; ow->removeEntity(Slots[i]); Slots[i] = nullptr; }
-		loadSlots(); // RunThread.Start(LoadThread, "FILE_LOADING")
-		float elapsed = 0.f;
-		while (!Loaded || elapsed < 0.5f) { elapsed += DT; co_await waitFrame(); }
+		plat_slot_timer(true);
+		co_await sub(loadSlots());
+		plat_warm_shared_pages();
+		// Include the slot reads in the transition instead of waiting another half second.
+		float elapsed = plat_slot_timer(false);
+		while (elapsed < 0.5f) { elapsed += DT; co_await waitFrame(); }
 		for (int j = 0; j < 3; j++) if (Slots[j]) ow->addEntity(Slots[j]);
 		if (!loadedSuccess) {
 			fileErrorLoadFailed(); // new FileErrorOverlay(FileErrorOverlay.Error.Load)

@@ -159,7 +159,7 @@ struct OuiFileSelect : Oui {
 	void update() override;
 	void UnselectHighlighted();
 	void SelectSlot(bool reset);
-	void loadSlots();
+	Coro loadSlots();
 };
 struct FsSlot : OwEntity {
 	struct Button { std::string Label; std::function<void()> Action; float Scale = 1.f; };

@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p out
-build=19
-stable=1.2
+build=23
+stable=1.6
 make -j4 JUMBO=1 ROMFS= EXTRA="-DPORT_BUILD=$build -DPORT_STABLE=$stable -DNO_TEST_SHORTCUTS" ICON=packaging/icon.png APP_TITLE=Celeste APP_DESCRIPTION="Celeste 3DS CN stable $stable" APP_AUTHOR="yzppx"
 python3 - <<'PY'
 import wave

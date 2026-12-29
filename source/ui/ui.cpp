@@ -795,13 +795,16 @@ void uiOverlay() {
 			giveUpMenuRender(restart, pauseMenu.subIndex); // Level.GiveUp: TextMenu at (960, 440)
 			if (!restart) returnMapHintRender(); // Level.GiveUp adds a ReturnMapHint for Return to Map
 		} else {
-			drawTextC(dialogClean("menu_pause_title").c_str(), VIEW_W / 2.0f, 30, 0.34f, 0xFFFFFFFF);
-			int n = pauseEntryCount(), gap = 0;
+			const int n = pauseEntryCount(), titleHeight = 26, rowHeight = 17, restartGap = 8;
+			const int top = (VIEW_H - titleHeight - n * rowHeight - restartGap) / 2;
+			drawTextC(dialogClean("menu_pause_title").c_str(), VIEW_W / 2.0f, top, 0.34f, 0xFFFFFFFF);
+			int gap = 0;
 			for (int i = 0; i < n; i++) {
-				if (pauseEntryId(i) == PE_RESTART) gap = 8; // the empty SubHeader before Restart Chapter
+				if (pauseEntryId(i) == PE_RESTART) gap = restartGap; // the empty SubHeader before Restart Chapter
+				const int y = top + titleHeight + i * rowHeight + gap;
 				std::string l = pauseLabel(i); uint32_t col = pauseEntryDisabled(i) ? 0x2F4F4FFF : i == pauseMenu.index ? 0xFFD34AFF : 0xC8C8D8FF;
-				drawTextC(l.c_str(), VIEW_W / 2.0f, 58 + i * 17 + gap, 0.26f, col);
-				if (i == pauseMenu.index) drawText(">", VIEW_W / 2.0f - textWidth(l.c_str(), 0.26f) / 2 - 14, 58 + i * 17 + gap, 0.26f, col);
+				drawTextC(l.c_str(), VIEW_W / 2.0f, y, 0.26f, col);
+				if (i == pauseMenu.index) drawText(">", VIEW_W / 2.0f - textWidth(l.c_str(), 0.26f) / 2 - 14, y, 0.26f, col);
 			}
 		}
 	}

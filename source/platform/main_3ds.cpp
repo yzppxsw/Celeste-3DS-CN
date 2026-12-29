@@ -2261,8 +2261,26 @@ static struct ChapterLoad {
 	int map;
 	double setup, data, graphics, room;
 } chapterLoads[8];
-static unsigned chapterCountLogged = 0;
+static unsigned chapterCountLogged = 0, loadSerial = 0, perfFrame = 0;
+static int loadingMap = -1;
+static u64 slotStart = 0;
+static double slotPeakMs = 0;
+float plat_slot_timer(bool begin) {
+	if (begin) { slotStart = svcGetSystemTick(); ++loadSerial; return 0.f; }
+	double elapsed = ms(svcGetSystemTick() - slotStart);
+	slotStart = 0;
+	if (elapsed > slotPeakMs) slotPeakMs = elapsed;
+	return (float)(elapsed / 1000.);
+}
+extern const char *game_perf_phase();
+PerfScene perfScene() {
+	return {perfFrame, loadSerial, loadingMap >= 0 ? loadingMap : pagePhase == 1 ? pageMapIdx : -1,
+	        pagePhase == 1 && loadingMap < 0 ? pageRoom : -1,
+	        loadingMap >= 0 ? "chapter_load" : slotStart ? "slot_load" : game_perf_phase()};
+}
 void plat_load_mark(int map, int stage) {
+	if (stage < 0) { loadingMap = -1; return; }
+	if (stage == 0) { loadingMap = map; ++loadSerial; }
 	plat_snd_pump_ready();
 	static u64 last;
 	const u64 now = svcGetSystemTick();
@@ -2273,7 +2291,7 @@ void plat_load_mark(int map, int stage) {
 	if (stage == 1) sample.setup = elapsed;
 	if (stage == 2) sample.data = elapsed;
 	if (stage == 3) sample.graphics = elapsed;
-	if (stage == 4) { sample.room = elapsed; ++chapterCountLogged; }
+	if (stage == 4) { sample.room = elapsed; ++chapterCountLogged; loadingMap = -1; }
 }
 static bool pageDemandFailed[MAX_PAGES]; // pagesDemand: the on-demand load of this page failed since the last map start (not tried again every frame; cleared by plat_style_pages)
 static bool pgBusy(int i);
@@ -2331,14 +2349,62 @@ static u32 pageBytes(int i) {
 static bool pgHeader(FILE *f, int i) { // tex3ds header: u16 numSubTextures, u8 (w_log2-3 | (h_log2-3) << 3 | type << 6), u8 format, u8 mipmaps, 12 bytes per subtexture (stream at offset 17 for one), then the compressed data
 	u8 h[21]; if (!f || fread(h, 1, 21, f) != 21) return false;
 	unsigned ns = h[0] | (h[1] << 8), wl = h[2] & 7, hl = (h[2] >> 3) & 7; bool cube = (h[2] >> 6) & 1;
-	if (ns != 1 || cube || h[3] != pages[i].fmt || h[4] != 0 || (h[17] != 0x11 && h[17] != 0x10)) return false; // One LZ10/LZ11 texture without mipmaps
+	if (ns != 1 || cube || h[3] != pageFormat() || h[4] != 0 || (h[17] != 0x11 && h[17] != 0x10)) return false; // One LZ10/LZ11 texture without mipmaps
 	u32 sz = h[18] | (h[19] << 8) | (h[20] << 16);
 	return wl == 7 && (8 << hl) == pageH[i] && sz == pageBytes(i);
 }
+// Only the page worker touches this cache until pgDrain at shutdown.
+// Keep the two decoded common gameplay sheets outside the linear heap.
+static void *sharedPixels[MAX_PAGES] = {};
+static unsigned sharedBytes = 0, sharedHits = 0;
+static LightEvent warmDone;
+static bool warmQueued = false;
+static unsigned warmSheets = 0;
+static bool decodeSheet(int i, const char *path, void *dst, u32 bytes) {
+	FILE *f = openTexture(path);
+	bool ok = pgHeader(f, i) && fseek(f, 17, SEEK_SET) == 0 &&
+	          decompress(dst, bytes, decompressCallback_Stdio, f, 0);
+	if (f) fclose(f);
+	return ok;
+}
+// Decode directly into the existing heap cache. No GPU or linear allocations on the worker.
+static void warmSharedSheets() {
+	for (int i = 0; i < pageCount; ++i) {
+		if (pageGroup[i] != 2 || pageMask[i] != 0x7ff || sharedPixels[i]) continue;
+		const u32 bytes = pageBytes(i);
+		if (sharedBytes + bytes > (6u << 20)) continue;
+		void *copy = malloc(bytes);
+		if (!copy) break;
+		char path[64]; snprintf(path, sizeof path, "gfx/page%d.t3x", i);
+		if (!decodeSheet(i, path, copy, bytes)) { free(copy); continue; }
+		sharedPixels[i] = copy;
+		sharedBytes += bytes;
+		++warmSheets;
+	}
+}
+static bool loadWorkerPage(int i, const char *path, u32 bytes) {
+	if (sharedPixels[i]) {
+		memcpy(pages[i].data, sharedPixels[i], bytes);
+		++sharedHits;
+		return true;
+	}
+	bool ok = decodeSheet(i, path, pages[i].data, bytes);
+	if (ok && pgOnCore2 && __ctru_heap_size >= (62u << 20) && pageGroup[i] == 2 &&
+	    pageMask[i] == 0x7ff && sharedBytes + bytes <= (6u << 20)) {
+		if (void *copy = malloc(bytes)) {
+			memcpy(copy, pages[i].data, bytes);
+			sharedPixels[i] = copy;
+			sharedBytes += bytes;
+		}
+	}
+	return ok;
+}
+
 static void pgWorker(void *) {
 	for (;;) {
 		LightSemaphore_Acquire(&pgSem, 1);
 		LightLock_Lock(&pgLock); int i = pgQ[pgHead++ & 63]; LightLock_Unlock(&pgLock);
+		if (i == -3) { warmSharedSheets(); LightEvent_Signal(&warmDone); continue; }
 		if (i == -2) {
 			prefetchedMap = readAsset(pendingMap, &prefetchedSize);
 			LightEvent_Signal(&mapReady);
@@ -2347,11 +2413,8 @@ static void pgWorker(void *) {
 		if (i < 0) return;
 		pgSt[i] = PG_DEC;
 		char path[64]; snprintf(path, sizeof path, "gfx/page%d.t3x", i);
-		FILE *f = openTexture(path);
 		const u32 bytes = pageBytes(i);
-		bool ok = pgHeader(f, i) && fseek(f, 17, SEEK_SET) == 0 &&
-		          decompress(pages[i].data, bytes, decompressCallback_Stdio, f, 0);
-		if (f) fclose(f);
+		bool ok = loadWorkerPage(i, path, bytes);
 		if (pgOnCore2 && ok) ok = R_SUCCEEDED(GSPGPU_FlushDataCache(pages[i].data, bytes));
 		__dmb(); pgSt[i] = ok ? PG_DONE : PG_FAIL;
 	}
@@ -2363,6 +2426,15 @@ static bool pgStart() { // the loader thread, made on first use; false: there is
 		pgThread = workerCreate(pgWorker, 32 * 1024, prio + 1 > 0x3F ? 0x3F : prio + 1, &pgOnCore2); // below the game thread
 	}
 	return pgThread != nullptr;
+}
+void plat_warm_shared_pages() {
+#ifdef WORKERS_CORE2
+	if (warmQueued || pagePhase != 0 || !g_isNew3DS || __ctru_heap_size < (62u << 20)) return;
+	if (!pgStart() || !pgOnCore2) return;
+	LightEvent_Init(&warmDone, RESET_ONESHOT);
+	warmQueued = true;
+	pgPush(-3);
+#endif
 }
 static bool pgRequest(int i) {
 	int h = pageH[i];
@@ -2386,7 +2458,7 @@ void plat_prepare_chapter(int area, const char *map) {
 		if (pageGroup[i] != 2 || !(pageMask[i] & (1u << area)) || (pageMask[i] == 0x7ff) != (pass == 0)) continue;
 		if (pageRes[i] || pgNoAsync[i] || pgSt[i] != PG_NONE) continue;
 		const u32 bytes = pageBytes(i);
-		if (pass && bytes > (1u << 20)) continue;
+		if (pass && bytes > (2u << 20)) continue;
 		if (bytes && bytes <= budget && linearSpaceFree() >= bytes + ((pass ? 10u : 6u) << 20) && pgRequest(i)) budget -= bytes;
 	}
 #endif
@@ -2585,6 +2657,8 @@ static bool loadPages() {
 	return pageCount > 0;
 }
 
+static u64 styleTicks = 0, atlasTicks = 0;
+static unsigned styleBulk = 0;
 static std::string styleKey;
 static void styleFree() {
 	styleKey.clear();
@@ -2594,7 +2668,10 @@ static void styleFree() {
 static int styleLoad(const char *key, int count);
 int plat_style_pages(const char *key, int count) { // every map start (styleground.cpp, "none" for a map without style pages)
 	memset(pageDemandFailed, 0, sizeof pageDemandFailed);
+	const u64 begin = svcGetSystemTick();
 	int r = (count > 0 && count == styCount && styleKey == key) ? pageCount : styleLoad(key, count);
+	const u64 afterStyle = svcGetSystemTick();
+	styleTicks += afterStyle - begin;
 	if (r >= 0) styleKey = key;
 	pgDrain(); // account for completed preloads before the room-mode memory check
 	if (pagePhase == 1 && pageMapIdx >= 0 && !roomMode) { // room mode only for a map whose pages do not fit the free linear heap (nothing changes where they fit: the New 3DS)
@@ -2603,6 +2680,7 @@ int plat_style_pages(const char *key, int count) { // every map start (stylegrou
 		if (any && need + (g_isNew3DS ? 0u : PREFETCH_RESERVE) > (u32)linearSpaceFree()) { roomMode = true; plat_log("map %d: pages need %uK, %uK linear free: room mode\n", pageMapIdx, (unsigned)(need >> 10), (unsigned)(linearSpaceFree() >> 10)); }
 	}
 	if (pagesPending && pagePhase == 1 && !(roomMode && pageRoom < 0)) pagesCommit(1); // room mode: the pages follow the first plat_pages_room   // the atlas pages of the area follow the style pages
+	atlasTicks += svcGetSystemTick() - afterStyle;
 	return r;
 }
 static int styleLoad(const char *key, int count) { // -1 = failed (recorded in g_gfxError, the main loop stops on it); the pages already imported are released, never left resident
@@ -2612,6 +2690,20 @@ static int styleLoad(const char *key, int count) { // -1 = failed (recorded in g
 		plat_snd_pump_ready();
 		char path[96]; snprintf(path, sizeof path, "gfx/sty_%s_%d.t3x", key, k);
 		bool ok = false;
+		// Read compressed tiles in one pass, then decode from RAM. On a smaller
+		// heap or failed allocation the existing streaming importer still works.
+		if (g_isNew3DS && __ctru_heap_size >= (62u << 20)) {
+			size_t size = 0;
+			if (uint8_t *data = readAsset(path, &size)) {
+				plat_snd_pump_ready();
+				if (Tex3DS_Texture t = Tex3DS_TextureImport(data, size, &pages[pageCount + k], nullptr, false)) {
+					Tex3DS_TextureFree(t);
+					++styleBulk;
+					ok = true;
+				}
+				free(data);
+			}
+		}
 		for (int attempt = 0; attempt < 3 && !ok; attempt++) {
 			FILE *f = openTexture(path);
 			if (!f) { gfxFail("%s is missing.", path); styleFree(); return -1; }
@@ -2964,19 +3056,29 @@ struct FrameSample {
 	int map, room;
 	bool stereo, bottom;
 	float total, update, audio, pages, pageWait, sync, top, lower, finish, prevGpu;
+	const char *phase;
 };
 static struct FrameStats {
 	unsigned count = 0, slow = 0, severe = 0, reduced = 0, windowSlow = 0, stable = 0;
 	u64 previous = 0, elapsed = 0, playElapsed = 0;
 	unsigned playFrames = 0, playSlow = 0, playStereo = 0;
 	bool wasPlaying = false;
-	FrameSample worst = {}, recent[16] = {};
+	FrameSample worst = {}, recent[16] = {}, spikes[256] = {};
+	unsigned lastLoad = 0, fallbackCount = 0, lastFallbackFrames = 0;
+	bool inFallback = false;
+	PerfScene fallbacks[64] = {};
 	void add(u64 start, u64 audio, u64 pages, u64 sync, u64 top, u64 lower, u64 finish, bool bottom, bool playing, u64 firstUpdate, u64 firstAudio) {
 		const u64 end = svcGetSystemTick();
 		const u64 dt = previous ? end - previous : 0;
 		previous = end;
 		bool playInterval = playing && wasPlaying;
 		wasPlaying = playing;
+		const bool loadFrame = lastLoad != loadSerial || loadingMap >= 0 || slotStart;
+		lastLoad = loadSerial;
+		const bool fallback = stereoFallbackFrames != lastFallbackFrames;
+		lastFallbackFrames = stereoFallbackFrames;
+		if (fallback && !inFallback) fallbacks[fallbackCount++ % 64] = perfScene();
+		inFallback = fallback;
 		if (!dt) return;
 		elapsed += dt;
 		++count;
@@ -2994,9 +3096,9 @@ static struct FrameStats {
 				stereoRight != nullptr, bottom, (float)total, (float)ms(audio-start + firstUpdate),
 				(float)ms(pages-audio + firstAudio), (float)ms(sync-pages), (float)ms(pageWaitTicks),
 				(float)ms(top-sync), (float)ms(lower-top), (float)ms(finish-lower),
-				(float)ms(end-finish), C3D_GetDrawingTime()};
+				(float)ms(end-finish), C3D_GetDrawingTime(), loadFrame ? "loading" : game_perf_phase()};
 			if (total > worst.total) worst = r;
-			if (total >= 50) ++severe;
+			if (total >= 50) spikes[severe++ % 256] = r;
 			++windowSlow;
 		}
 		// Hysteresis: isolated loads do not lower detail. Recover after 3 quiet windows.
@@ -3028,6 +3130,9 @@ static struct FrameStats {
 			fprintf(f, "chapter=%d setup_ms=%.2f map_data_ms=%.2f graphics_ms=%.2f room_audio_ms=%.2f\n",
 				s.map, s.setup, s.data, s.graphics, s.room);
 		}
+		fprintf(f, "file_select_warm_sheets=%u\n", warmSheets);
+		fprintf(f, "shared_cache_kb=%u shared_restores=%u style_bulk=%u style_ms=%.2f atlas_ms=%.2f\n",
+			sharedBytes >> 10, sharedHits, styleBulk, ms(styleTicks), ms(atlasTicks));
 		fprintf(f, "map_prefetch_hits=%u map_wait_ms=%.2f\n", mapHits, ms(mapWaitTicks));
 		fprintf(f, "model_cache_kb=%u model_restores=%u\n", (unsigned)(mountainBytes >> 10), mountainHits);
 		fprintf(f, "menu_cache_kb=%u menu_restores=%u heap_kb=%u\n", menuBytes >> 10, menuHits, (unsigned)(__ctru_heap_size >> 10));
@@ -3037,6 +3142,19 @@ static struct FrameStats {
 				name, r.frame, r.map, r.room, r.stereo, r.bottom, r.total, r.update, r.audio,
 				r.pages, r.pageWait, r.sync, r.top, r.lower, r.finish, r.prevGpu);
 		};
+		fprintf(f, "slot_peak_ms=%.2f spike_overflow=%u fallback_events=%u\n", slotPeakMs, severe > 256 ? severe - 256 : 0, fallbackCount);
+		for (unsigned i = fallbackCount > 64 ? fallbackCount - 64 : 0; i < fallbackCount; ++i) {
+			const auto &e = fallbacks[i % 64];
+			fprintf(f, "stereo_drop frame=%u phase=%s map=%d room=%d\n", e.frame, e.phase, e.map, e.room);
+		}
+		for (unsigned i = severe > 256 ? severe - 256 : 0; i < severe; ++i) {
+			const auto &r = spikes[i % 256];
+			const char *cause = r.update > r.total / 2 ? "update" : r.audio > r.total / 2 ? "audio" :
+				r.pages > r.total / 2 ? "pages" : r.sync > r.total / 2 ? "sync" :
+				r.top + r.lower > r.total / 2 ? "draw" : "mixed";
+			fprintf(f, "spike_phase=%s dominant=%s ", r.phase, cause);
+			print("spike", r);
+		}
 		if (slow) print("worst", worst);
 		for (unsigned i = slow > 16 ? slow - 16 : 0; i < slow; ++i) print("recent", recent[i % 16]);
 		fclose(f);
@@ -3136,6 +3254,7 @@ int main() {
 #ifdef CELESTE_DEBUG
 		paced = false;
 #endif
+		perfFrame = frameStats.count + 1;
 		if (resumed) frameStats.previous = 0;
 		if (!paced || resumed) { simDeadline = 0; halfFrame = false; }
 		if (!halfFrame) { pageWaitTicks = 0; firstUpdate = firstAudio = 0; }
@@ -3428,7 +3547,10 @@ int main() {
 	hwtLeaving();
 #endif
 	game_save_flush(); plat_save_drain(); // menu Exit / HOME close: a pending debounced save is written before the process ends
+	pgDrain();
+	if (warmQueued) LightEvent_Wait(&warmDone);
 	frameStats.write();
+	for (void *data : sharedPixels) free(data);
 	if (*pendingMap) { LightEvent_Wait(&mapReady); free(prefetchedMap); }
 	free(mountainModel);
 	for (auto &entry : menuPixels) free(entry.pixels);
@@ -3436,7 +3558,6 @@ int main() {
 	aptUnhook(&aptCookie);
 	stereoRelease(); gfxSet3D(false);
 	gspWaitForP3D();
-	pgDrain();
 	for (int i = 0; i < pageCount + styCount; i++) if (pageRes[i]) C3D_TexDelete(&pages[i]);
 	if (fontOk) C3D_TexDelete(&fontTex);
 	if (fontHiOk) C3D_TexDelete(&fontHiTex);

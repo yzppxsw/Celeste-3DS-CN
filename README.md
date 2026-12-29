@@ -2,15 +2,15 @@
 
 ![雪山横幅](packaging/banner.png)
 
-**stable 1.2**　|　中文版维护与打包 **yzppx**　|　非官方移植，测试版
+**stable 1.6 公开众测 · Build 23**　|　中文版维护与打包 **yzppx**　|　非官方移植，测试版
 
 支持简体中文、双屏界面及 New 3DS 系列上屏裸眼 3D。关卡目标为 30 FPS。
 
 ## 下载
 
-- **旧版已经能玩**　[下载 CIA](https://github.com/yzppxsw/Celeste-3DS-CN/releases/download/stable-1.2/Celeste-stable-1.2.cia)。备份存档，把 CIA 放进 SD 卡的 `CIAS`，用 FBI 选择 Install CIA 覆盖安装。资源格式为 6 时无需重做中文或音乐。使用 Homebrew Launcher 的玩家可[下载 3DSX](https://github.com/yzppxsw/Celeste-3DS-CN/releases/download/stable-1.2/celeste3ds.3dsx)，替换 `3ds/celeste3ds/celeste3ds.3dsx`。
-- **第一次玩，Windows 64 位**　[下载安装向导](https://github.com/yzppxsw/Celeste-3DS-CN/releases/download/stable-1.2/Celeste-3DS-stable-1.2-Setup.exe)。内含程序和资源处理工具，无需另装 Python。这个 EXE 在电脑上运行。
-- **其他系统或手动安装**　[下载手动安装包](https://github.com/yzppxsw/Celeste-3DS-CN/releases/download/stable-1.2/Celeste-3DS-stable-1.2-SD-root.zip)，按[安装与目录说明](https://github.com/yzppxsw/Celeste-3DS-CN/blob/stable-1.2/INSTALL.md)操作。
+- **旧版已经能玩**　[下载 CIA](https://github.com/yzppxsw/Celeste-3DS-CN/releases/download/stable-1.6/Celeste-stable-1.6.cia)。备份存档，把 CIA 放进 SD 卡的 `CIAS`，用 FBI 选择 Install CIA 覆盖安装。资源格式为 6 时无需重做中文或音乐。使用 Homebrew Launcher 的玩家可[下载 3DSX](https://github.com/yzppxsw/Celeste-3DS-CN/releases/download/stable-1.6/celeste3ds.3dsx)，替换 `3ds/celeste3ds/celeste3ds.3dsx`。
+- **第一次玩，Windows 64 位**　[下载安装向导](https://github.com/yzppxsw/Celeste-3DS-CN/releases/download/stable-1.6/Celeste-3DS-stable-1.6-Setup.exe)。内含程序和资源处理工具，无需另装 Python。这个 EXE 在电脑上运行。
+- **其他系统或手动安装**　[下载手动安装包](https://github.com/yzppxsw/Celeste-3DS-CN/releases/download/stable-1.6/Celeste-3DS-stable-1.6-SD-root.zip)，按[安装与目录说明](https://github.com/yzppxsw/Celeste-3DS-CN/blob/stable-1.6/INSTALL.md)操作。
 
 ## 第一次安装
 
@@ -25,9 +25,19 @@
 | [升级旧版，保留存档](INSTALL.md#upgrade) | 备份存档，确认 `version.txt` 内容为 6。HOME 用户用 FBI 重新安装 CIA，HBL 用户覆盖 3DSX。 |
 | [第一次安装，构建游戏资源](INSTALL.md#assets) | 从 Steam 版生成地图和音频 → 运行 `Chinese.cmd` → 合并到 SD 卡 → 安装中文版。 |
 | [已有资源，只补中文](INSTALL.md#chinese) | 选中 Steam 游戏目录，生成四个中文文件，复制 `SD` 里面的 `3ds`。 |
-| [自己编译 CIA 或 3DSX](INSTALL.md#build) | 准备 Linux 或 WSL 环境，下载 stable 1.2 源码，按教程编译和打包。 |
+| [自己编译 CIA 或 3DSX](INSTALL.md#build) | 准备 Linux 或 WSL 环境，下载 stable 1.6 源码，按教程编译和打包。 |
 
 [SD 卡目录示例与启动步骤](INSTALL.md#install) · [按键与中文设置](INSTALL.md#play) · [无声、缺字、存档与构建报错](INSTALL.md#help)
 
 - 基于 [NattensMadrigal / Madeleine 3DS](https://codeberg.org/NattensMadrigal/madeleine-3ds) 的 [600c58e](https://codeberg.org/NattensMadrigal/madeleine-3ds/commit/600c58efef379a8d0359cefa706ca80028ccc9a5)，保留上游署名和 [AGPL-3.0 许可](LICENSE)。Celeste 原作及相关权利归各自权利人所有。
-- stable 1.2 扩大 GPU 指令缓冲区，优化地图预读和短音效缓存。部分场景仍有音效抢占和转场停顿。正常退出后可提交 `3ds/celeste3ds/logs/` 两份日志。
+- 本次修复暂停菜单裁切，优化选档、图集预读和常用音效缓存。首次加载和个别房间仍可能短暂停顿。建议 New 3DS 系列优先测试，老机型兼容性待验证。
+
+## 众测反馈
+
+[查看本次发行说明](https://github.com/yzppxsw/Celeste-3DS-CN/releases/tag/stable-1.6) · [填写反馈](https://github.com/yzppxsw/Celeste-3DS-CN/issues/new?template=playtest.md)
+
+1. 记下章节、位置、触发动作和大致游玩时长。**从游戏内正常退出**，等回到 HOME 或启动器后关机取卡。请在下次启动游戏前复制日志，以免同名文件被覆盖。
+2. 打开卡根目录下的 `3ds/celeste3ds/logs/`，复制同一次测试的 **`frame-time.log`** 和 **`audio-stream.log`**。前者用于分析帧率、加载和 3D，后者用于分析音乐和音效。打开两份文件，首行应含 `version=stable_1.6 build=23` 和机型。机型识别有误请手动注明。
+3. 在电脑上只选中这两个文件，右键压缩为 ZIP，例如 `New3DSLL-1.6-Ch5.zip`。不同测试请分开压缩。**只上传日志**，不要上传整个游戏文件夹、存档、游戏资源、DSP 固件或设备序列号。
+4. 登录 GitHub，点击 [填写众测反馈](https://github.com/yzppxsw/Celeste-3DS-CN/issues/new?template=playtest.md)。填写机型、启动方式、章节、操作、声音和 3D 状态。把 ZIP 拖进正文编辑框，等附件上传完并显示链接后点击 **Create / Submit new issue**。如果已有相同问题，也可在[现有 Issues](https://github.com/yzppxsw/Celeste-3DS-CN/issues) 下补充。帖子和附件公开可见，提交前请检查内容。
+5. 崩溃或卡死可能来不及写入日志。没有新日志也可以发帖，请写清最后一步、能否复现、音乐是否继续，并附去掉个人信息的错误画面照片。旧日志请标注为上次运行。若存档异常，先保留卡上的文件和电脑备份，避免反复覆盖。

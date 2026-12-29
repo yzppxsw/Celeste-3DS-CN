@@ -43,6 +43,15 @@ static void game_render_inner();
 // Frame pipelining: once enough draws are recorded since the last hand-over, submit them to the GPU so it renders them while the CPU builds the rest of the frame
 static int pipeLast = 0;
 static void pipeSplit() { if (drawCalls - pipeLast >= 250) { pipeLast = drawCalls; plat_submit(); } }
+#ifdef __3DS__
+const char *game_perf_phase() {
+	if (uiMode != UI_PLAY) return "menu";
+	if (pauseMenu.on || pauseMenu.giveUp) return "pause";
+	if (player.dead) return "death";
+	if (trans.active) return "transition";
+	return "play";
+}
+#endif
 bool game_playing() { return uiMode == UI_PLAY && !tas.active; }
 bool game_stereo_allowed() { return !tas.active; }
 bool game_stereo_mountain() { return uiMode == UI_OVERWORLD || uiMode == UI_REFLFALL; }

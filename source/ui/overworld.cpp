@@ -643,6 +643,7 @@ void OuiTitleScreen::render() {
 
 // ------------------------------------------------------------------ OuiMainMenu
 Coro OuiMainMenu::enter(Oui *from) {
+	plat_prefetch_ambience("event:/ui/main/button_climb");
 	if ((from && from->kind == OuiTitleScreen::Kind) || (from && from->kind == OuiFileSelect::Kind)) {
 		Audio::Play("event:/ui/main/whoosh_list_in", 0.f, 0.f); // Audio.Play
 		co_await waitSeconds(0.1f);

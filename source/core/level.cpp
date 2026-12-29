@@ -192,7 +192,7 @@ void startMap(int idx, const char *room) {
 	plat_pages_area(areaOfMap(idx)); // the gameplay atlas pages of this map's area only (tools/convert.py Packer.mask_of)
 	plat_pages_phase(1); // the gameplay atlas pages replace the Overworld-only ones (3DS linear heap)
 	plat_load_mark(idx, 1);
-	if (!loadMap(mapNames[idx])) { printf("startMap: loadMap(%s) FAILED\n", mapNames[idx]); return; }
+	if (!loadMap(mapNames[idx])) { plat_load_mark(idx, -1); printf("startMap: loadMap(%s) FAILED\n", mapNames[idx]); return; }
 	printf("startMap: %s OK (%d rooms)\n", mapNames[idx], (int)map.rooms.size());
 	aniTilesLoad(mapNames[idx]); // AnimatedTiles of the map-wide SolidTiles (<map>.ani)
 	decalFxLoad(mapNames[idx]); // Decal behaviours (<map>.dcl)
