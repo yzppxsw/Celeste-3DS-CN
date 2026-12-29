@@ -2,7 +2,7 @@
 //
 // music.idx / music.pack come from tools/audio/music_pack.py (sdmc:/3ds/celeste3ds/audio/ or romfs:/audio/). A music event is
 // a set of synchronised stem tracks (DSP-ADPCM, one mono stream per channel) streamed in 0.5 s chunks from
-// the SD card into five-slot ndsp wave buffers; per-track gains follow the event's parameters.
+// the SD card into ndsp wave buffers; per-track gains follow the event's parameters.
 
 namespace {
 
@@ -26,7 +26,8 @@ std::vector<MEv> g_mev;
 std::vector<MTrk> g_mtrk;
 FILE *g_mpack = nullptr;
 
-constexpr int MUSIC_SLOTS = 5;
+constexpr int MUSIC_SLOTS = 10;
+constexpr int BASE_SLOTS = 5;
 // Only the reader thread accesses these windows. One seek covers ~32 s at 32 kHz.
 struct HistoryWindow {
 	uint32_t first = 0, count = 0;
@@ -37,7 +38,7 @@ struct MTrack {
 	int stem = -1, nch = 0;
 	MChan c[2];
 	uint32_t nextChunk = 0;
-	int writeSlot = 0;
+	int writeSlot = 0, slots = BASE_SLOTS;
 	FILE *stream = nullptr;
 	bool triedStream = false;
 	uint32_t streamChunk = 0;
@@ -45,14 +46,14 @@ struct MTrack {
 	float gain = 0;       // current (smoothed) gain
 	float target = 0;
 	const MTrk *def = nullptr;
-	int primed = 0;       // chunks handed to the DSP (event start: the stems are released together once every track has both)
+	int primed = 0;       // chunks handed to the DSP (event start: the stems are released together once every track is ready)
 };
 struct MEvent {
 	bool used = false; uint32_t gen = 0;
 	int ev = -1;
 	std::vector<MTrack> t;
-	bool loop = true, paused = false, stopping = false, ended = false;
-	bool starting = false; int startTicks = 0;   // channels held paused until the worker has read the first two chunks of every stem
+	bool loop = true, paused = false, stopping = false;
+	bool starting = false; int startTicks = 0;   // channels held paused until the worker has read the initial chunks of every stem
 	float vol = 1, fade = 1, fadeRate = 0;
 	int np = 0; uint32_t ph[6]; float pv[6];
 };
@@ -74,7 +75,7 @@ Thread g_mthread = nullptr;
 MTrack *g_streams[MUSIC_CHANNEL_CAP] = {}, *g_reading = nullptr;
 bool g_streamQuit = false;
 struct MusicStats {
-	unsigned reads = 0, errors = 0, empty = 0, sequential = 0, fallback = 0;
+	unsigned reads = 0, errors = 0, empty = 0, sequential = 0, fallback = 0, slow = 0, timeouts = 0;
 	u64 maxReadMs = 0;
 } g_musicStats;
 
@@ -100,7 +101,7 @@ bool slotFree(const MTrack &t, int slot) {
 }
 
 bool hasData(const MTrack &t) {
-	for (int i = 0; i < MUSIC_SLOTS; i++) if (!slotFree(t, i)) return true;
+	for (int i = 0; i < t.slots; i++) if (!slotFree(t, i)) return true;
 	return false;
 }
 
@@ -113,6 +114,8 @@ static bool readStream(MTrack &t, const MStem &s, uint32_t k, uint32_t start, ui
 		snprintf(path, sizeof path, "sdmc:/3ds/celeste3ds/audio/streams/%d.mus", t.stem);
 		t.stream = fopen(path, "rb");
 		if (!t.stream) return false;
+		// Read several records through a larger stdio buffer.
+		if (!plat_low_power()) setvbuf(t.stream, nullptr, _IOFBF, 64u << 10);
 		MStem header;
 		if (fread(&header, sizeof header, 1, t.stream) != 1 || memcmp(&header, &s, sizeof s)) return false;
 	}
@@ -170,6 +173,7 @@ bool refill(MTrack &t) {
 	LightLock_Lock(&g_streamLock);
 	g_reading = nullptr;
 	g_musicStats.reads++;
+	if (end > begin + 250) g_musicStats.slow++;
 	if (end > begin && end - begin > g_musicStats.maxReadMs) g_musicStats.maxReadMs = end - begin;
 	if (!ok) { g_musicStats.errors++; clearerr(g_mpack); return false; } // retry the same chunk
 	if (t.primed && !hasData(t)) g_musicStats.empty++;
@@ -187,7 +191,7 @@ bool refill(MTrack &t) {
 	for (int c = 0; c < t.nch; c++) ndspChnWaveBufAdd(t.c[c].ch, &t.c[c].wb[slot]);
 	t.primed++;
 	t.nextChunk = k + 1;
-	t.writeSlot = (slot + 1) % MUSIC_SLOTS;
+	t.writeSlot = (slot + 1) % t.slots;
 	return true;
 }
 
@@ -283,7 +287,7 @@ bool plat_mus_init() {
 			LightLock_Init(&g_streamLock); LightEvent_Init(&g_streamWake, RESET_ONESHOT);
 			g_streamQuit = false; g_musicStats = {};
 			s32 prio = 0x30; svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
-			// Run ahead of page decoding, save writes and SFX, including on old hardware.
+			// Run ahead of page decoding and save writes.
 			g_mthread = audioWorker(musWorker, 16 * 1024, prio > 0x18 ? prio - 1 : prio);
 			plat_log("audio: music from %s (%s)\n", dir, g_mthread ? "streamed on a worker thread" : "worker thread FAILED, main thread reads");
 			return true;
@@ -298,12 +302,13 @@ void plat_mus_exit() {
 		LightLock_Lock(&g_streamLock); g_streamQuit = true; LightLock_Unlock(&g_streamLock);
 		LightEvent_Signal(&g_streamWake); threadJoin(g_mthread, U64_MAX); threadFree(g_mthread); g_mthread = nullptr;
 	}
-	if (g_mpack && g_musicStats.reads) {
-		if (FILE *f = fopen("sdmc:/3ds/celeste3ds/audio-stream.log", "w")) {
-			fprintf(f, "reads=%u errors=%u empty_before_refill=%u sequential=%u fallback=%u max_read_ms=%llu\n",
-				g_musicStats.reads, g_musicStats.errors, g_musicStats.empty, g_musicStats.sequential, g_musicStats.fallback, (unsigned long long)g_musicStats.maxReadMs);
-			fclose(f);
-		}
+	if (FILE *f = fopen(AUDIO_LOG, "w")) {
+		writePerfHeader(f);
+		if (g_mpack) {
+			fprintf(f, "reads=%u errors=%u empty_before_refill=%u sequential=%u fallback=%u max_read_ms=%llu slow_250ms=%u prime_timeouts=%u\n",
+				g_musicStats.reads, g_musicStats.errors, g_musicStats.empty, g_musicStats.sequential, g_musicStats.fallback, (unsigned long long)g_musicStats.maxReadMs, g_musicStats.slow, g_musicStats.timeouts);
+		} else fprintf(f, "music_pack=0\n");
+		fclose(f);
 	}
 	if (g_mpack) { fclose(g_mpack); g_mpack = nullptr; }
 }
@@ -325,10 +330,15 @@ int plat_mus_start(int ev, float vol, const uint32_t *phash, const float *pval, 
 	if (!g_ok || !g_mpack || ev < 0 || ev >= (int)g_mev.size()) return -1;
 	int slot = -1;
 	for (int i = 0; i < 4; i++) if (!g_mevent[i].used) { slot = i; break; }
-	if (slot < 0) return -1;
+	if (slot < 0) {
+		for (int i = 0; i < 4; ++i) if (g_mevent[i].stopping) {
+			freeEvent(g_mevent[i]); slot = i; break;
+		}
+		if (slot < 0) return -1;
+	}
 	MEvent &e = g_mevent[slot];
 	const MEv &d = g_mev[ev];
-	e.ev = ev; e.vol = vol; e.fade = 1; e.fadeRate = 0; e.paused = e.stopping = e.ended = e.starting = false; e.loop = d.flags & 1;
+	e.ev = ev; e.vol = vol; e.fade = 1; e.fadeRate = 0; e.paused = e.stopping = e.starting = false; e.loop = d.flags & 1;
 	e.np = 0;
 	for (int i = 0; i < np && i < 6; i++) { e.ph[e.np] = phash[i]; e.pv[e.np] = pval[i]; e.np++; }
 	e.t.clear(); e.t.resize(d.nTracks);
@@ -344,8 +354,16 @@ int plat_mus_start(int ev, float vol, const uint32_t *phash, const float *pval, 
 		t.target = trackTarget(e, t);
 		chNeed += t.nch;
 	}
+	// A fading event can otherwise prevent its replacement from starting.
+	int available = 0;
+	for (int ch = 0; ch < MUSIC_CHANNEL_CAP; ++ch) if (!g_chBusy[ch]) ++available;
+	for (auto &old : g_mevent) if (old.used && old.stopping && available < chNeed) {
+		for (auto &t : old.t) available += t.nch;
+		freeEvent(old);
+	}
+	if (available < d.nTracks) return -1;
 	int monoStems = 0;
-	while (chNeed > MUSIC_CHANNEL_CAP) {
+	while (chNeed > available) {
 		int pick = -1; bool pickSilent = false; float pickBase = 0.f;
 		for (int k = 0; k < d.nTracks; k++) {
 			MTrack &t = e.t[k];
@@ -368,9 +386,10 @@ int plat_mus_start(int ev, float vol, const uint32_t *phash, const float *pval, 
 		for (int c = 0; c < t.nch; c++) {
 			MChan &mc = t.c[c];
 			mc.ch = chs[c]; g_chBusy[mc.ch] = true;
-			for (auto &buf : mc.buf) {
-				buf = (u8 *)linearAlloc(CHUNK_BYTES);
-				if (!buf) { ok = false; break; }
+			for (int i = 0; i < BASE_SLOTS; i++) {
+				mc.buf[i] = (u8 *)linearAlloc(CHUNK_BYTES);
+				if (!mc.buf[i] && cacheTrimIdle()) mc.buf[i] = (u8 *)linearAlloc(CHUNK_BYTES);
+				if (!mc.buf[i]) { ok = false; break; }
 			}
 			if (!ok) break;
 			ndspChnReset(mc.ch);
@@ -382,6 +401,16 @@ int plat_mus_start(int ev, float vol, const uint32_t *phash, const float *pval, 
 		}
 	}
 	if (!ok) { e.used = true; freeEvent(e); return -1; }
+	// Allocate optional depth only after every channel has its minimum.
+	if (g_mthread && !plat_low_power()) for (auto &t : e.t) {
+		while (t.slots < MUSIC_SLOTS && linearSpaceFree() > (6u << 20) + t.nch * CHUNK_BYTES) {
+			int c = 0;
+			for (; c < t.nch; c++)
+				if (!(t.c[c].buf[t.slots] = (u8 *)linearAlloc(CHUNK_BYTES))) break;
+			if (c != t.nch) break; // freeEvent owns any partial slot
+			t.slots++;
+		}
+	}
 	for (auto &t : e.t) {
 		t.target = trackTarget(e, t); t.gain = t.target;
 		setTrackMix(t, t.gain);
@@ -393,7 +422,7 @@ int plat_mus_start(int ev, float vol, const uint32_t *phash, const float *pval, 
 		// Every registered stem owns at least one of MUSIC_CHANNEL_CAP channels.
 		if (g_mthread) for (auto &track : g_streams) if (!track) { track = &t; break; }
 	}
-	if (!g_mthread) for (int sl = 0; sl < MUSIC_SLOTS; sl++) for (auto &t : e.t) refill(t);
+	if (!g_mthread) for (int sl = 0; sl < BASE_SLOTS; sl++) for (auto &t : e.t) refill(t);
 	LightLock_Unlock(&g_streamLock);
 	if (g_mthread) LightEvent_Signal(&g_streamWake);
 	e.used = true;
@@ -413,7 +442,7 @@ void plat_mus_stop(int id, bool fade) {
 	if (!fade) { freeEvent(*e); return; }
 	e->stopping = true; e->fadeRate = 1.0f / MUSIC_FADE_OUT;
 }
-bool plat_mus_active(int id) { MEvent *e = mlookup(id); return e && !e->ended; }
+bool plat_mus_active(int id) { MEvent *e = mlookup(id); return e != nullptr; }
 void plat_mus_pause(int id, bool p) {
 	MEvent *e = mlookup(id); if (!e || e->paused == p) return;
 	e->paused = p;
@@ -439,26 +468,41 @@ void plat_mus_update(float dt) {
 			const MStem &stem = g_mstem[t.stem];
 			if (hasData(t) || t.nextChunk < stem.nChunks || (stem.flags & 1)) anyAlive = true;
 		}
-		if (e.starting) { // release every stem in the same DSP frame once each has its first two chunks (or after 120 updates, if a read failed)
+		if (e.starting) { // Keep short one-shots responsive and start all stems together.
 			bool ready = ++e.startTicks > 120;
-			if (!ready) { ready = true; for (auto &t : e.t) if (t.primed < 2 && (g_mstem[t.stem].nChunks > 1 || t.primed == 0)) ready = false; }
+			if (ready) g_musicStats.timeouts++;
+			if (!ready) {
+				ready = true;
+				for (auto &t : e.t) {
+					int needed = t.slots > BASE_SLOTS ? 4 : 2;
+					const auto &s = g_mstem[t.stem];
+					if (t.primed < needed && ((s.flags & 1) || t.nextChunk < s.nChunks)) ready = false;
+				}
+			}
 			if (ready) { e.starting = false; if (!e.paused) for (auto &t : e.t) for (int c = 0; c < t.nch; c++) ndspChnSetPaused(t.c[c].ch, false); }
 			anyAlive = true;
 		}
 		LightLock_Unlock(&g_streamLock);
-		if (!anyAlive) e.ended = true;   // one-shot music finished
+		if (!anyAlive) freeEvent(e); // release completed one-shots even after the game drops their handles
 	}
 }
 
-// Wake from sleep: reset and reconfigure every music channel, drop the wave buffers the DSP may have lost, and refill the stream.
-// The chunks that were queued on the DSP are skipped (the stream continues at nextChunk, which is already past them); every stem skips the same amount.
+// Re-submit resident chunks in playback order. A read in flight owns only
+// the free write slot and will submit it after we release the stream lock.
 void plat_mus_resume() {
 	if (!g_mpack) return;
 	LightLock_Lock(&g_streamLock);
 	for (auto &e : g_mevent) {
 		if (!e.used) continue;
+		e.starting = true; e.startTicks = 0;
 		for (auto &t : e.t) {
 			const MStem &s = g_mstem[t.stem];
+			int queued[MUSIC_SLOTS];
+			t.primed = 0;
+			for (int i = 0; i < t.slots; ++i) {
+				int slot = (t.writeSlot + i) % t.slots;
+				if (!slotFree(t, slot)) queued[t.primed++] = slot;
+			}
 			for (int c = 0; c < t.nch; c++) {
 				MChan &mc = t.c[c];
 				ndspChnWaveBufClear(mc.ch);
@@ -467,8 +511,12 @@ void plat_mus_resume() {
 				ndspChnSetRate(mc.ch, (float)s.rate);
 				ndspChnSetFormat(mc.ch, NDSP_FORMAT_MONO_ADPCM);
 				ndspChnSetAdpcmCoefs(mc.ch, (u16 *)s.coefs[c]);
-				ndspChnSetPaused(mc.ch, e.paused || e.starting);
+				ndspChnSetPaused(mc.ch, true);
 				for (auto &wb : mc.wb) wb.status = NDSP_WBUF_DONE;
+				for (int i = 0; i < t.primed; ++i) {
+					auto &wb = mc.wb[queued[i]];
+					ndspChnWaveBufAdd(mc.ch, &wb);
+				}
 			}
 			setTrackMix(t, t.gain);
 		}

@@ -243,11 +243,14 @@ $(OFILES_SOURCES) : $(HFILES)
 # old values compiled in (the released CIA then asks for an outdated asset format). Any change to them rebuilds every object.
 $(OFILES_SOURCES) : $(TOPDIR)/tools/ASSET_FORMAT_VERSION $(TOPDIR)/tools/ASSET_LIMITS
 
+# The release script supplies the title label and CIA build number as compiler definitions.
+game_jumbo.o main_3ds.o : $(TOPDIR)/packaging/build.sh
+
 $(OUTPUT).elf	:	$(OFILES)
 
 # JUMBO=1: the game modules included one after the other, in source/modules.txt order
 game_jumbo.cpp	:	$(TOPDIR)/source/modules.txt
-	@sed -e '/^#/d' -e 's|.*|#include "&"|' $< > $@
+	@sed -e 's/\r$$//' -e '/^#/d' -e 's|.*|#include "&"|' $< > $@
 
 #---------------------------------------------------------------------------------
 # you need a rule like this for each extension you use as binary data

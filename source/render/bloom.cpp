@@ -60,16 +60,22 @@ static bool glitchWanted() { return glitchValue > 0.f && !settings.DisableFlashe
 static bool approxGreyWanted();
 static bool levelWanted() { return bloomWanted() || gradeWanted() || approxGreyWanted() || glitchWanted() || assists().MirrorMode; } // MirrorMode: the original always renders into GameplayBuffers.Level and flips it at the final blit
 
+static int blGradeTmp = -2, blGlitchTmp = -2;
 static void bloomFree() {
 	if (blLevel >= 0) plat_rt_free(blLevel); if (blA >= 0) plat_rt_free(blA); if (blB >= 0) plat_rt_free(blB); if (blGrad >= 0) plat_fxtex_free(blGrad);
 	blLevel = blA = blB = blGrad = -2; blDiv = 0; blFailed = false;
 }
 // Options > Effects changed (menu update, outside the GPU frame: the video memory is free again at once). The Level / lighting targets are made anew by the next Level.Render, and an
 // allocation that failed with the previous settings is tried again.
-void effectsTargetsReset() { bloomFree(); fxBaseRt = -1; lightingFree(); }
+void effectsTargetsReset() {
+	bloomFree(); fxBaseRt = -1; lightingFree();
+	if (blGradeTmp >= 0) plat_rt_free(blGradeTmp);
+	if (blGlitchTmp >= 0) plat_rt_free(blGlitchTmp);
+	blGradeTmp = blGlitchTmp = -2;
+}
 // Bloom, Approximate mode (port option, EFFECTS.md "Bloom, Approximate mode"): half-resolution working targets whatever the Light buffer setting says, the Level reduced 2:1 once,
 // then three linear taps a direction (the nine-tap Gaussian's spread at half size) instead of nine; mask, BlurredScreenToMask and AdditiveMaskToScreen are the Original's.
-static int bloomDivisor() { return fxPassApprox(FXP_BLOOM) ? 2 : fxDivisor(); }
+static int bloomDivisor() { return (stereoRequested || fxPassApprox(FXP_BLOOM)) ? 2 : fxDivisor(); }
 // start of Level.Render: true = the whole world below goes into the Level target (call levelEnd after the Foreground)
 bool bloomBegin() {
 	blSeen = blPoints.size() + blRects.size() + blWhite.size() + blAppliedN; blAppliedN = 0; blPoints.clear(); blRects.clear(); blWhite.clear();
@@ -91,7 +97,7 @@ bool bloomBegin() {
 void bloomApply(float cx, float cy) {
 	float strength = lvBloomStrength; if (!(strength > 0.f) || !fxPassOn(FXP_BLOOM)) { blAppliedN = blPoints.size() + blRects.size() + blWhite.size(); blPoints.clear(); blRects.clear(); blWhite.clear(); return; }
 	plat_rt_base(-1); // the targets below are set explicitly; the Level target is the destination of the last step
-	if (fxPassApprox(FXP_BLOOM) && blDiv == 2) {
+	if ((stereoRequested || fxPassApprox(FXP_BLOOM)) && blDiv == 2) {
 		static const float one = 1.f, zero = 0.f, off[3] = {-1.1667f, 0.f, 1.1667f}, w[3] = {0.298f, 0.404f, 0.298f}; // 76 + 103 + 76 = 255
 		plat_rt_set(blB); plat_rt_clear(0x00000000); plat_rt_blur_taps(blLevel, true, 1, &zero, &one); // Level -> TempB at half size: the linear filter averages each 2 x 2 block
 		plat_rt_set(blA); plat_rt_clear(0x00000000); plat_rt_blur_taps(blB, true, 3, off, w);
@@ -178,7 +184,6 @@ static float gradeCurveF(const FxImg *g, int c, float n) { // channel c of the s
 	if (c == 0) { float f = n * (15.f / 255.f); int i0 = (int)f; float t = f - (float)i0; if (i0 > 15) { i0 = 15; t = 0.f; } int i1 = i0 < 15 ? i0 + 1 : 15; return at(i0) + (at(i1) - at(i0)) * t; }
 	float f = n * (16.f / 255.f); int i0 = (int)f; float t = f - (float)i0; if (i0 > 15) { i0 = 15; t = 0.f; } int i1 = i0 < 15 ? i0 + 1 : 15; return at(i0) + (at(i1) - at(i0)) * t;
 }
-static int blGradeTmp = -2;
 static bool gradeGpuRun(int srcRt, int dstRt, const FxImg *to, const FxImg *from, bool blend, float pct) { // dstRt := srcRt through the grade(s)
 	if (!gradePerChannel(to) || !gradePerChannel(from) || srcRt < 0 || dstRt < 0) return false;
 	static float P[768], M[768];
@@ -257,7 +262,7 @@ static void glitchCpu() {
 // (a block, `bands` wide: a 1-texel source rect stretched over the run) or a shifted stretch of the source row (bands == 1: x + shift): plat_rt_copy_runs into a second target in one batch, the noise
 // term (dst += k * dst.a, k = 0.25 * g * (rnd, frac(rnd + .34), frac(rnd + .66), 1)) as one 1-pixel-high coloured row per row (plat_rt_add_rows), then the result is copied back. The 8-bit row
 // colour k is the only rounding that the CPU pass does not have (under 1 / 255).
-bool glGpuOn = true; static int blGlitchTmp = -2;
+bool glGpuOn = true;
 static bool glitchGpu() {
 	if (blGlitchTmp == -2) { blGlitchTmp = plat_rt_create(VIEW_W, LG_H); if (blGlitchTmp < 0) { blGlitchTmp = -1; game_log("glitch: no scratch target, CPU pass"); } }
 	if (blGlitchTmp < 0) return false;

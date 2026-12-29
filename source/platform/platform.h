@@ -221,11 +221,17 @@ int plat3d_texture(const char *name);                 // "mtn_terrain0"...: load
 int plat3d_mesh(const float *xyzuv, int n);            // static triangle list of (x, y, z, u, v) for the MOUNTAIN modes (fog is derived from x, z)
 #ifdef __3DS__
 extern bool g_isNew3DS;
+inline bool g_reduceDecor = false; // Set by frame timing, independent of the saved quality setting.
 inline bool plat_low_power() { return !g_isNew3DS; }
-void plat_prepare_chapter();
+void plat_prepare_chapter(int area, const char *map);
+void plat_load_mark(int map, int stage);
+void plat_prefetch_ambience(const char *path);
 #else
+inline constexpr bool g_reduceDecor = false;
 inline bool plat_low_power() { return false; }
-inline void plat_prepare_chapter() {}
+inline void plat_prepare_chapter(int, const char *) {}
+inline void plat_load_mark(int, int) {}
+inline void plat_prefetch_ambience(const char *) {}
 #endif
 void plat_pages_map(int map);                       // the mapNames[] index of the map that starts (before plat_pages_area; per-room page residency, 3DS only)
 void plat_pages_room(int room);                     // a room of that map is entered: when the map runs in room mode (its pages do not fit the linear heap) the room's pages are swapped in
@@ -277,6 +283,9 @@ inline StereoView stereoView(StereoPlane plane, float slider, bool right) {
 	return {right ? 0.f : -2.f * pad, 400.f + 2.f * pad};
 }
 bool game_stereo_allowed();
+inline bool stereoRequested = false;
+void game_prepare_stereo(bool requested);
+bool game_playing();
 bool game_stereo_mountain();
 bool plat_stereo_begin();
 void plat_stereo_layer(StereoPlane plane, bool flip = false);

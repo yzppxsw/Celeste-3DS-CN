@@ -50,9 +50,11 @@ bool loadMap(const char *name) {
 		rm.name = r.str();
 		rm.x = r.get<int32_t>(); rm.y = r.get<int32_t>(); rm.w = r.get<int32_t>(); rm.h = r.get<int32_t>();
 		int ns = r.get<int32_t>();
+		if (ns > 0) rm.spawns.reserve(ns);
 		for (int i = 0; i < ns; i++) { int sx = r.get<int32_t>(); int sy = r.get<int32_t>(); rm.spawns.push_back({sx, sy}); }
 		for (int k = 0; k < 2; k++) {
 			int nd = r.get<int32_t>();
+			if (nd > 0) (k == 0 ? rm.bgDecals : rm.fgDecals).reserve(nd);
 			for (int i = 0; i < nd; i++) {
 				Decal dc; dc.sub = r.get<uint16_t>(); dc.x = r.get<float>(); dc.y = r.get<float>();
 				dc.sx = r.get<float>(); dc.sy = r.get<float>();
@@ -61,13 +63,15 @@ bool loadMap(const char *name) {
 		}
 		int nsp = r.get<int32_t>(); r.p += nsp * 13; // legacy spike list (spikes are entities now)
 		int ne = r.get<int32_t>();
+		if (ne > 0) rm.ents.reserve(ne);
 		for (int i = 0; i < ne; i++) {
 			EntData e;
 			e.type = r.get<uint8_t>(); e.x = r.get<int32_t>(); e.y = r.get<int32_t>(); e.w = r.get<int32_t>(); e.h = r.get<int32_t>();
 			e.nx = r.get<int32_t>(); e.ny = r.get<int32_t>(); e.flags = r.get<uint16_t>();
 			int ntl = r.get<uint16_t>(); e.id = r.get<int32_t>();
+			if (ntl) e.tiles.reserve(ntl);
 			for (int k = 0; k < ntl; k++) e.tiles.push_back(r.get<uint16_t>());
-			rm.ents.push_back(e);
+			rm.ents.push_back(std::move(e));
 		}
 	}
 	free(d);

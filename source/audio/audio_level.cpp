@@ -38,6 +38,11 @@ static bool farewellCheckpointAudio(const char *level, AudioTrackState &music) {
 	return false;
 }
 
+void prepareAmbience(int idx) {
+	const auto state = areaAudioState(idx);
+	plat_prefetch_ambience(state.Ambience.Event.c_str());
+}
+
 void audioNewSession() { sessAudioSet = false; }
 
 void audioLoadLevel() {

@@ -1,5 +1,5 @@
 // 3DS entry point: citro2d renderer on the top screen; status, timing and the event log on the bottom screen.
-// SELECT+Y runs the bundled Chapter 1 TAS as a benchmark and writes sdmc:/3ds/celeste3ds_bench.txt.
+// SELECT+Y runs the bundled Chapter 1 TAS as a benchmark and writes sdmc:/3ds/celeste3ds/logs/bench.txt.
 #include <3ds.h>
 #include <citro2d.h>
 #include <stdarg.h>
@@ -8,6 +8,7 @@
 #include <string.h>
 #include <string>
 #include <sys/stat.h>
+#include "perf_log.h"
 #include <dirent.h>
 #include "platform/platform.h"
 #include "platform/rectunion.h"
@@ -66,6 +67,39 @@ extern "C" void __system_allocateHeaps(void) {
 }
 // New 3DS family (also New 2DS XL): set at the top of main(). Original 3DS/2DS never take a path gated on it.
 bool g_isNew3DS = false;
+static unsigned cmdBufferBytes = 0;
+static float cmdPeak = 0.f;
+static int cmdPeakMap = -1, cmdPeakRoom = -1;
+static const char *consoleModel = "unknown";
+static const char *consoleFamily = "unknown";
+static void initPerfLogs() {
+	mkdir("sdmc:/3ds", 0777);
+	mkdir("sdmc:/3ds/celeste3ds", 0777);
+	mkdir(PERF_DIR, 0777);
+	if (R_FAILED(cfguInit())) return;
+	u8 model = 0xff;
+	Result rc = CFGU_GetSystemModel(&model);
+	cfguExit();
+	if (R_FAILED(rc)) return;
+	if (model <= CFG_MODEL_N2DSXL)
+		consoleFamily = (model == CFG_MODEL_N3DS || model == CFG_MODEL_N3DSXL || model == CFG_MODEL_N2DSXL) ? "New" : "Old";
+	switch (model) {
+		case CFG_MODEL_3DS: consoleModel = "3DS"; break;
+		case CFG_MODEL_3DSXL: consoleModel = "3DS_LL/XL"; break;
+		case CFG_MODEL_N3DS: consoleModel = "New_3DS"; break;
+		case CFG_MODEL_2DS: consoleModel = "2DS"; break;
+		case CFG_MODEL_N3DSXL: consoleModel = "New_3DS_LL/XL"; break;
+		case CFG_MODEL_N2DSXL: consoleModel = "New_2DS_LL/XL"; break;
+	}
+}
+void writePerfHeader(FILE *f) {
+#ifdef PORT_STABLE
+#define PERF_STR_(v) #v
+#define PERF_STR(v) PERF_STR_(v)
+	fprintf(f, "version=stable_%s build=%d ", PERF_STR(PORT_STABLE), PORT_BUILD);
+#endif
+	fprintf(f, "model=%s family=%s\n", consoleModel, consoleFamily);
+}
 
 #define MAX_PAGES ASSET_MAX_PAGES // tools/ASSET_LIMITS MAX_PAGES: the page table size = the atlas pages (38 now) + the style pages of one map (up to ASSET_STYLE_RESERVE = 7: LostLevels). tools/asset_budget.py fails the conversion when the atlas outgrows it; the limit that matters is the linear heap, and a page is resident only while its areas run
 static C3D_Tex pages[MAX_PAGES];
@@ -270,14 +304,56 @@ static bool checkAssets() {
 	return true;
 }
 
-uint8_t *plat_load(const char *name, size_t *size) {
+// The caller owns the returned buffer. Keep the immutable model outside the linear heap.
+static uint8_t *mountainModel = nullptr;
+static size_t mountainBytes = 0;
+static unsigned mountainHits = 0;
+// A single owned map buffer passes from the page worker to loadMap.
+void plat_snd_pump_ready();
+static LightEvent mapReady;
+static char pendingMap[64];
+static uint8_t *prefetchedMap = nullptr;
+static size_t prefetchedSize = 0;
+static unsigned mapHits = 0;
+static u64 mapWaitTicks = 0;
+static uint8_t *readAsset(const char *name, size_t *size) {
+	const bool model = g_isNew3DS && __ctru_heap_size >= (56u << 20) && !strcmp(name, "mtn_models.bin");
+	if (model && mountainModel) {
+		uint8_t *copy = (uint8_t *)malloc(mountainBytes);
+		if (!copy) return nullptr;
+		memcpy(copy, mountainModel, mountainBytes);
+		*size = mountainBytes;
+		++mountainHits;
+		return copy;
+	}
 	FILE *f = openAsset(name);
 	if (!f) return nullptr;
 	fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
 	uint8_t *d = (uint8_t *)malloc(n);
 	if (d && fread(d, 1, n, f) != (size_t)n) { free(d); d = nullptr; }
 	fclose(f);
+	if (model && d && n >= 8 && n <= (4 << 20) && !memcmp(d, "MMDL", 4)) {
+		mountainModel = (uint8_t *)malloc(n);
+		if (mountainModel) { memcpy(mountainModel, d, n); mountainBytes = n; }
+	}
 	*size = n; return d;
+}
+
+uint8_t *plat_load(const char *name, size_t *size) {
+	if (*pendingMap && !strcmp(name, pendingMap)) {
+		u64 start = svcGetSystemTick();
+		while (LightEvent_WaitTimeout(&mapReady, 4000000)) plat_snd_pump_ready();
+		mapWaitTicks += svcGetSystemTick() - start;
+		*pendingMap = 0;
+		if (prefetchedMap) {
+			++mapHits;
+			*size = prefetchedSize;
+			uint8_t *data = prefetchedMap;
+			prefetchedMap = nullptr;
+			return data;
+		}
+	}
+	return readAsset(name, size);
 }
 
 bool plat_text_input(const char *hint, const char *initial, char *out, int maxChars) {
@@ -297,7 +373,7 @@ void plat_log(const char *fmt, ...) {
 #ifdef CELESTE_REMOTE // the log goes to the PC (an SD append per line would disturb the timing being measured)
 	{ char b[320]; va_start(ap, fmt); vsnprintf(b, sizeof b, fmt, ap); va_end(ap); remoteLog(b); }
 #elif defined(CELESTE_DEBUG) // debug builds also append to the SD card (emulator runs read it: the screenshot capture of the bottom-screen log is unreliable)
-	if (FILE *lf = fopen("sdmc:/3ds/celeste3ds_log.txt", "a")) { va_start(ap, fmt); vfprintf(lf, fmt, ap); va_end(ap); fclose(lf); }
+	if (FILE *lf = fopen(PERF_DIR "/debug.log", "a")) { va_start(ap, fmt); vfprintf(lf, fmt, ap); va_end(ap); fclose(lf); }
 #endif
 }
 
@@ -657,6 +733,26 @@ static C3D_RenderTarget *stereoRight = nullptr;
 static int stereoCanvas = -1;
 static float stereoDepth = 0;
 static bool stereoDrawing = false, stereoBlocked = false, stereoHasDepth = false;
+static unsigned sliderOnFrames = 0, sliderZeroFrames = 0, stereoDenied = 0, stereoDrawFrames = 0;
+static bool drewRight = false;
+static float readStereoDepth(bool allowed, bool resumed) {
+	// Ignore brief zero readings, but honour a deliberate switch to 2D.
+	static float last = 0.f;
+	static unsigned zeros = 0;
+	if (resumed || !allowed) { last = 0.f; zeros = 0; }
+	const float raw = osGet3DSliderState();
+	if (raw > 0.f) {
+		++sliderOnFrames;
+		if (!allowed) { ++stereoDenied; return 0.f; }
+		zeros = 0;
+		last = raw;
+	} else {
+		++sliderZeroFrames;
+		if (++zeros >= 4) last = 0.f;
+	}
+	return last;
+}
+static unsigned stereoFailures = 0, stereoRecoveries = 0, stereoFallbackFrames = 0;
 // 2D never reads or writes depth (depth2D), so the screens are cleared in colour only; the top target's depth buffer (the mountain) is cleared the first time a frame draws 3D straight to the screen
 static bool topDepthClean = false;
 static void screenClear(C3D_RenderTarget *t, C3D_ClearBits bits) { C2D_Flush(); C3D_FrameSplit(0); C3D_RenderTargetClear(t, bits, 0x000000FF, 0); } // black, opaque (C2D_TargetClear without the depth fill)
@@ -865,7 +961,10 @@ static inline void sqReap() {}
 void plat_rt_point(int rt) { if (rt >= 0 && rt < RT_MAX && rts[rt].used) C3D_TexSetFilter(&rts[rt].tex, GPU_NEAREST, GPU_NEAREST); }
 int plat_rt_create_spare(int w, int h) {
 	if (vramSpaceFree() < (u32)(pow2up(w) * pow2up(h) * 4) + 1536 * 1024) return -1; // leave room for the effects
+	// The optional lower-screen cache must never evict the right eye.
+	const bool wasBlocked = stereoBlocked;
 	int i = plat_rt_create(w, h);
+	stereoBlocked = wasBlocked;
 	if (i >= 0) { rts[i].spare = true; C3D_TexSetFilter(&rts[i].tex, GPU_NEAREST, GPU_NEAREST); }
 	return i;
 }
@@ -1011,26 +1110,56 @@ static void stereoRelease() {
 	if (stereoCanvas >= 0) { plat_rt_free(stereoCanvas); stereoCanvas = -1; }
 	stereoDepth = 0.f;
 }
-static void stereoPrepare(float slider) {
-	if (!(slider > 0.f)) stereoBlocked = false;
-	if (!(slider > 0.f) || stereoBlocked) { stereoRelease(); return; }
-	// Mountain geometry needs a depth attachment. Release it when returning to gameplay.
-	bool mountain = game_stereo_mountain();
-	if (stereoRight && stereoHasDepth != mountain) stereoRelease();
+static unsigned fallbackMountain = 0, fallbackGameplay = 0;
+static void stereoPrepare(float slider, bool resumed) {
+	static unsigned retry = 0, delay = 15;
+	static bool recovering = false;
+	static u32 lastFree = 0;
+	if (!(slider > 0.f)) {
+		stereoBlocked = recovering = false;
+		retry = 0; delay = 15;
+		stereoRelease();
+		return;
+	}
+	const bool mountain = game_stereo_mountain();
+	if (resumed || stereoHasDepth != mountain) {
+		stereoRelease();
+		stereoBlocked = false;
+		retry = 0; delay = 15;
+	}
+	if (stereoBlocked) {
+		stereoRelease();
+		stereoBlocked = false;
+		recovering = true;
+		++stereoFailures;
+		lastFree = vramSpaceFree();
+		retry = delay;
+		if (delay < 120) delay *= 2;
+	}
 	if (!stereoRight) {
+		if (retry && vramSpaceFree() <= lastFree) {
+			--retry; ++stereoFallbackFrames;
+			return;
+		}
 		stereoHasDepth = mountain;
 		stereoCanvas = mountain ? plat_rt_create3d(400, 240) : plat_rt_create(400, 240);
+		if (mountain && stereoCanvas < 0 && rtDropSpare()) stereoCanvas = plat_rt_create3d(400, 240);
 		if (stereoCanvas >= 0) {
 			plat_rt_origin(stereoCanvas, VX / SCALE, VY / SCALE);
 			stereoRight = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, -1);
+			if (!stereoRight && rtDropSpare())
+				stereoRight = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, -1);
 		}
 		if (!stereoRight) {
 			stereoRelease(); stereoBlocked = true;
-			plat_log("stereo: insufficient VRAM, staying in 2D\n");
+			++stereoFallbackFrames;
 			return;
 		}
 		C3D_RenderTargetSetOutput(stereoRight, GFX_TOP, GFX_RIGHT, topTarget->transferFlags);
-	}
+		if (recovering) ++stereoRecoveries;
+		recovering = false;
+		retry = 0;
+	} else delay = 15;
 	stereoDepth = fminf(slider, 1.f);
 }
 bool plat_stereo_begin() {
@@ -1042,6 +1171,7 @@ bool plat_stereo_begin() {
 }
 void plat_stereo_layer(StereoPlane plane, bool flip) {
 	if (!stereoDrawing) return;
+	drewRight = true;
 	C2D_Flush();
 	bool ui = curScale == 1.f;
 	bool zoom = plat_zoomOn; plat_zoomOn = false; // zoom was already applied inside the plane
@@ -1487,15 +1617,52 @@ void plat3d_release() { // the Overworld ended: the mountain textures and meshes
 	mtnMeshCount = 0;
 	memLog("mountain released");
 }
+// Retain decoded menu pixels in regular RAM, where they cannot crowd out
+// atlas pages or DSP buffers. Only cache non-mipmapped 2D textures.
+struct MenuPixels {
+	std::string path;
+	void *pixels;
+	u32 size;
+	u16 w, h;
+	GPU_TEXCOLOR fmt;
+};
+static std::vector<MenuPixels> menuPixels;
+static unsigned menuBytes = 0, menuHits = 0;
+static const MenuPixels *menuFind(const char *path) {
+	for (const auto &entry : menuPixels) if (entry.path == path) return &entry;
+	return nullptr;
+}
+static void menuKeep(const char *path, const C3D_Tex &tex) {
+	if (!g_isNew3DS || __ctru_heap_size < (52u << 20) || tex.maxLevel || !tex.size ||
+	    menuBytes + tex.size > (22u << 20) || menuFind(path)) return;
+	void *pixels = malloc(tex.size);
+	if (!pixels) return;
+	memcpy(pixels, tex.data, tex.size);
+	menuBytes += tex.size;
+	menuPixels.push_back({path, pixels, tex.size, tex.width, tex.height, tex.fmt});
+}
+static bool menuRestore(const char *path, C3D_Tex &tex) {
+	const MenuPixels *p = menuFind(path);
+	if (!p || !C3D_TexInit(&tex, p->w, p->h, p->fmt)) return false;
+	if (tex.size != p->size) { C3D_TexDelete(&tex); return false; }
+	memcpy(tex.data, p->pixels, tex.size);
+	C3D_TexFlush(&tex);
+	++menuHits;
+	return true;
+}
 int plat3d_texture(const char *name) {
 	if (mtnTexCount >= 40) { plat_log("mtn tex %s: table full\n", name); return -1; }
 	char path[96]; snprintf(path, sizeof path, "gfx/%s.t3x", name);
-	FILE *f = openTexture(path);
-	if (!f) return -1;
-	Tex3DS_Texture t3x = Tex3DS_TextureImportStdio(f, &mtnTex[mtnTexCount], nullptr, false);
-	fclose(f);
-	if (!t3x) { plat_log("mtn tex %s FAILED\n", name); return -1; }
-	Tex3DS_TextureFree(t3x);
+	C3D_Tex &tex = mtnTex[mtnTexCount];
+	if (!menuRestore(path, tex)) {
+		FILE *f = openTexture(path);
+		if (!f) return -1;
+		Tex3DS_Texture t3x = Tex3DS_TextureImportStdio(f, &tex, nullptr, false);
+		fclose(f);
+		if (!t3x) { plat_log("mtn tex %s FAILED\n", name); return -1; }
+		Tex3DS_TextureFree(t3x);
+		menuKeep(path, tex);
+	}
 	C3D_TexSetFilter(&mtnTex[mtnTexCount], GPU_LINEAR, GPU_LINEAR);
 	memLog(name);
 	return mtnTexCount++;
@@ -2024,6 +2191,11 @@ static bool roomFallback(); static bool pageWanted(int i, int phase);
 static bool loadAtlasPage(int i, bool fatal = true) {
 	if (pageRes[i]) return true;
 	char path[64]; snprintf(path, sizeof path, "gfx/page%d.t3x", i);
+	if (pageGroup[i] == 1 && menuRestore(path, pages[i])) {
+		C3D_TexSetFilter(&pages[i], GPU_NEAREST, GPU_NEAREST);
+		pageRes[i] = true;
+		return true;
+	}
 	for (int attempt = 0; attempt < 3; attempt++) {
 		FILE *f = openTexture(path);
 		if (!f) { gfxFail("%s is missing.", path); return false; }
@@ -2031,6 +2203,7 @@ static bool loadAtlasPage(int i, bool fatal = true) {
 		fclose(f);
 		if (t3x) {
 			Tex3DS_TextureFree(t3x);
+			if (pageGroup[i] == 1) menuKeep(path, pages[i]);
 			C3D_TexSetFilter(&pages[i], GPU_NEAREST, GPU_NEAREST);
 			pageRes[i] = true;
 			return true;
@@ -2084,9 +2257,32 @@ static bool roomFallback() { // an import failed: when the map has room data it 
 static bool pagesPending = false;
 static void styleFree();
 static inline double ms(u64 ticks) { return ticks * 1000.0 / SYSCLOCK_ARM11; }
+static struct ChapterLoad {
+	int map;
+	double setup, data, graphics, room;
+} chapterLoads[8];
+static unsigned chapterCountLogged = 0;
+void plat_load_mark(int map, int stage) {
+	plat_snd_pump_ready();
+	static u64 last;
+	const u64 now = svcGetSystemTick();
+	ChapterLoad &sample = chapterLoads[chapterCountLogged % 8];
+	double elapsed = ms(now - last);
+	last = now;
+	if (stage == 0) sample.map = map;
+	if (stage == 1) sample.setup = elapsed;
+	if (stage == 2) sample.data = elapsed;
+	if (stage == 3) sample.graphics = elapsed;
+	if (stage == 4) { sample.room = elapsed; ++chapterCountLogged; }
+}
 static bool pageDemandFailed[MAX_PAGES]; // pagesDemand: the on-demand load of this page failed since the last map start (not tried again every frame; cleared by plat_style_pages)
+static bool pgBusy(int i);
 static void pagesRelease(int phase) {
-	pgDrain();
+	// A wanted texture already owns its allocation. Let the worker finish it
+	// alongside map parsing. Drain before freeing any in-flight page.
+	if (phase != 1) pgDrain();
+	else for (int i = 0; i < pageCount; ++i)
+		if (pgBusy(i) && !pageWanted(i, phase)) { pgDrain(); break; }
 	styleFree(); // the title mountain never uses the previous chapter’s backgrounds
 	for (int i = 0; i < pageCount; i++) { pageWant[i] = false; if (!pageWanted(i, phase) && pageRes[i]) { C3D_TexDelete(&pages[i]); pageRes[i] = false; } }
 }
@@ -2096,7 +2292,7 @@ static bool pagesCommit(int phase) { // true = every wanted page is resident; a 
 	bool all = true; bool tried[MAX_PAGES] = {}; int order[MAX_PAGES], n = 0;
 	for (int h = 1024; h >= 64; h >>= 1)
 		for (int i = 0; i < pageCount; i++) if (pageWanted(i, phase) && !pageRes[i] && (pageH[i] > 0 ? pageH[i] : 1024) == h) order[n++] = i;
-	for (int k = 0; k < n; k++) { const int i = order[k]; if (k + 1 < n && pgShare(i)) continue; tried[i] = true; if (!loadAtlasPage(i)) all = false; } // shared: the second core takes this one while the next loads here
+	for (int k = 0; k < n; k++) { const int i = order[k]; if (k + 1 < n && pgShare(i)) continue; plat_snd_pump_ready(); tried[i] = true; if (!loadAtlasPage(i)) all = false; } // shared: the second core takes this one while the next loads here
 	pgDrain();
 	for (int i = 0; i < pageCount; i++) if (pageWanted(i, phase) && !pageRes[i] && !tried[i]) { if (!loadAtlasPage(i)) all = false; } // a stored height that is not a power of two, or the second core's load failed
 	pagesPending = false;
@@ -2107,7 +2303,11 @@ void plat_pages_phase(int phase) { // 0: Overworld (title, menus, chapter select
 	if (pagePhase == phase) return;
 	pagePhase = phase;
 	pagesRelease(phase);
-	if (phase == 1) pagesPending = true; else pagesCommit(0);
+	if (phase == 1) pagesPending = true;
+	else {
+		pagesCommit(0);
+		plat_prefetch_ambience("event:/ui/main/savefile_begin");
+	}
 }
 // Group 3 pages (dialogue portraits, tools/convert.py Packer.PAGE_GROUP) are never part of a phase: pagesDemand loads the page a portrait is drawn from, and the textbox calls this when it closes
 // Background load of the group 3 pages. libctru's linearAlloc is NOT thread safe (no locks in linear.o), so the main thread owns every allocation: the worker only does the SD read and
@@ -2139,6 +2339,11 @@ static void pgWorker(void *) {
 	for (;;) {
 		LightSemaphore_Acquire(&pgSem, 1);
 		LightLock_Lock(&pgLock); int i = pgQ[pgHead++ & 63]; LightLock_Unlock(&pgLock);
+		if (i == -2) {
+			prefetchedMap = readAsset(pendingMap, &prefetchedSize);
+			LightEvent_Signal(&mapReady);
+			continue;
+		}
 		if (i < 0) return;
 		pgSt[i] = PG_DEC;
 		char path[64]; snprintf(path, sizeof path, "gfx/page%d.t3x", i);
@@ -2165,16 +2370,24 @@ static bool pgRequest(int i) {
 	pgT0[i] = svcGetSystemTick(); pgSt[i] = PG_DECQ; pgPush(i);
 	return true;
 }
-// Overlap the two shared gameplay sheets with the chapter/continue wipe.
+// Load shared sheets first, then small area sheets during the chapter/continue wipe.
 // Only use the spare core. Keep space for the mountain and transition targets.
-void plat_prepare_chapter() {
+void plat_prepare_chapter(int area, const char *map) {
 #ifdef WORKERS_CORE2
 	if (pagePhase != 0 || !g_isNew3DS || !pgStart() || !pgOnCore2) return;
-	u32 budget = 6u << 20;
-	for (int i = 0; i < pageCount; i++) {
-		if (pageGroup[i] != 2 || pageMask[i] != 0x7ff || pageRes[i] || pgNoAsync[i] || pgSt[i] != PG_NONE) continue;
+	u32 budget = 9u << 20;
+	if (area < 0 || area > 10) return;
+	if (!*pendingMap && __ctru_heap_size >= (56u << 20)) {
+		snprintf(pendingMap, sizeof pendingMap, "%s.map", map);
+		LightEvent_Init(&mapReady, RESET_ONESHOT);
+		pgPush(-2);
+	}
+	for (int pass = 0; pass < 2; pass++) for (int i = 0; i < pageCount; i++) {
+		if (pageGroup[i] != 2 || !(pageMask[i] & (1u << area)) || (pageMask[i] == 0x7ff) != (pass == 0)) continue;
+		if (pageRes[i] || pgNoAsync[i] || pgSt[i] != PG_NONE) continue;
 		const u32 bytes = pageBytes(i);
-		if (bytes && bytes <= budget && linearSpaceFree() >= bytes + (6u << 20) && pgRequest(i)) budget -= bytes;
+		if (pass && bytes > (1u << 20)) continue;
+		if (bytes && bytes <= budget && linearSpaceFree() >= bytes + ((pass ? 10u : 6u) << 20) && pgRequest(i)) budget -= bytes;
 	}
 #endif
 }
@@ -2185,13 +2398,28 @@ void plat_pages_prefetch(int page) { // a textbox opens: start loading the group
 }
 static bool pgBusy(int i) { return pgSt[i] != PG_NONE; } // PG_FAIL owns its texture until pgPoll releases it
 static void pgPoll();
+static u64 pageWaitTicks = 0;
+static void pgWaitPage(int i) {
+	const u64 start = svcGetSystemTick();
+	while (pgSt[i] == PG_DECQ || pgSt[i] == PG_DEC) {
+		plat_snd_pump_ready();
+		svcSleepThread(200000);
+	}
+	pgPoll();
+	pageWaitTicks += svcGetSystemTick() - start;
+}
 static void pgDrain() { // every request is finished and taken over when this returns
 	if (!pgInit || !pgThread) return;
-	for (;;) { pgPoll(); bool busy = false; for (int i = 0; i < pageCount; i++) if (pgSt[i] != PG_NONE) busy = true; if (!busy) return; svcSleepThread(200000); }
+	pgPoll();
+	for (int i = 0; i < pageCount; ++i) if (pgBusy(i)) pgWaitPage(i);
 }
 // Keep at most one map-start read on the second core while the main thread loads the next page.
 static bool pgShare(int i) {
 #ifdef WORKERS_CORE2
+	if (pageGroup[i] == 1 && menuBytes) {
+		char path[64]; snprintf(path, sizeof path, "gfx/page%d.t3x", i);
+		if (menuFind(path)) return false;
+	}
 	if (!pgStart() || !pgOnCore2) return false;
 	pgPoll();
 	for (int k = 0; k < pageCount; k++) if (pgBusy(k)) return false; // still on the previous one
@@ -2233,6 +2461,10 @@ static void pgPoll() { // main thread, once a frame
 		if (st == PG_DONE) {
 			if (!pgOnCore2) C3D_TexFlush(&pages[i]); // core 2 already flushed before PG_DONE
 			C3D_TexSetFilter(&pages[i], GPU_NEAREST, GPU_NEAREST); pageRes[i] = true; pgSt[i] = PG_NONE;
+			if (pageGroup[i] == 1) {
+				char path[64]; snprintf(path, sizeof path, "gfx/page%d.t3x", i);
+				menuKeep(path, pages[i]);
+			}
 			plat_log("page %d loaded in background in %.1f ms\n", i, ms(svcGetSystemTick() - pgT0[i]));
 		} else if (st == PG_FAIL) {
 			C3D_TexDelete(&pages[i]);
@@ -2254,6 +2486,17 @@ void plat_pages_map(int map) { pfCount = pfNext = 0; pageMapIdx = map; pageRoom 
 void plat_pages_room(int room) { // a room is entered: in room mode swap the pages (free what the room does not need first: the heap fragments)
 	pageRoom = room;
 	if (!roomMode || pagePhase != 1) return;
+	// When prefetch covered the entire room, no allocation or global drain is needed.
+	pgPoll();
+	bool ready = true;
+	for (int i = 0; i < pageCount; ++i)
+		if (pageWanted(i, 1) && !pageRes[i]) { ready = false; break; }
+	if (ready) {
+		for (int i = 0; i < pageCount; ++i)
+			if (pageRes[i] && !pageWanted(i, 1)) { C3D_TexDelete(&pages[i]); pageRes[i] = false; }
+		pagesPending = false;
+		return;
+	}
 	pgDrain();
 	for (int i = 0; i < pageCount; i++) if (pageRes[i] && !pageWanted(i, 1)) { C3D_TexDelete(&pages[i]); pageRes[i] = false; }
 #ifdef PAGE_PREFETCH
@@ -2293,7 +2536,7 @@ static void pagesDemand() {
 			continue;
 		}
 		if (pageDemandFailed[i]) continue;
-		if (pgBusy(i) && pageGroup[i] != 3) { pgDrain(); if (pageRes[i]) continue; } // a gameplay page on its way (-DPAGE_PREFETCH): wait for it instead of drawing without it
+		if (pgBusy(i) && pageGroup[i] != 3) { pgWaitPage(i); if (pageRes[i]) continue; } // a gameplay page on its way (-DPAGE_PREFETCH): wait for it instead of drawing without it
 		if (pgBusy(i)) { pageWant[i] = true; continue; } // queued for the background loader: stays undrawn until resident, never loaded here
 		plat_log("page %d loaded on demand (area %d, first drawn texel %d,%d, linear free %uK)\n", i, pageArea, pageMissX[i], pageMissY[i], (unsigned)(linearSpaceFree() >> 10));
 		u64 dT = svcGetSystemTick(); bool dOk = loadAtlasPage(i, false); plat_log("page %d synchronous load took %.1f ms (main thread)\n", i, ms(svcGetSystemTick() - dT));
@@ -2353,6 +2596,7 @@ int plat_style_pages(const char *key, int count) { // every map start (stylegrou
 	memset(pageDemandFailed, 0, sizeof pageDemandFailed);
 	int r = (count > 0 && count == styCount && styleKey == key) ? pageCount : styleLoad(key, count);
 	if (r >= 0) styleKey = key;
+	pgDrain(); // account for completed preloads before the room-mode memory check
 	if (pagePhase == 1 && pageMapIdx >= 0 && !roomMode) { // room mode only for a map whose pages do not fit the free linear heap (nothing changes where they fit: the New 3DS)
 		u32 need = 0; bool any = false;
 		for (int i = 0; i < pageCount; i++) if (pageGroup[i] == 2 && !pageRes[i] && pageWanted(i, 1)) { need += pageBytes(i); bool w; if (pageRoomSel(i, &w)) any = true; }
@@ -2365,6 +2609,7 @@ static int styleLoad(const char *key, int count) { // -1 = failed (recorded in g
 	styleFree();
 	if (count > MAX_PAGES - pageCount) { gfxFail("The style pages of '%s' (%d) do not fit\nthe page table (%d of %d used).", key, count, pageCount, MAX_PAGES); return -1; }
 	for (int k = 0; k < count; k++) {
+		plat_snd_pump_ready();
 		char path[96]; snprintf(path, sizeof path, "gfx/sty_%s_%d.t3x", key, k);
 		bool ok = false;
 		for (int attempt = 0; attempt < 3 && !ok; attempt++) {
@@ -2412,7 +2657,7 @@ static bool autoShotReq = false; // set by the debug autorun `shot` command, rea
 #endif
 #ifdef CELESTE_DEBUG
 // ---------------------------------------------------------------- debug tooling (build with DEBUG=1; off in normal builds)
-// SELECT+Y runs the bundled Chapter 1 TAS as a benchmark and writes sdmc:/3ds/celeste3ds_bench.txt;
+// SELECT+Y runs the bundled Chapter 1 TAS as a benchmark and writes sdmc:/3ds/celeste3ds/logs/bench.txt;
 // SELECT+L/R room hop, SELECT+X next chapter; the bottom screen shows timings and the event log.
 
 struct Stat {
@@ -2476,10 +2721,11 @@ static void benchFinish() {
 #ifdef CELESTE_REMOTE
 	snprintf(path, sizeof path, "sdmc:/3ds/hwtest/celeste/bench_%s.txt", bench.tas);
 #else
-	if (!strcmp(bench.tas, "tas_ch1.bin")) snprintf(path, sizeof path, "sdmc:/3ds/celeste3ds_bench.txt"); else snprintf(path, sizeof path, "sdmc:/3ds/celeste3ds_bench_%s.txt", bench.tas);
+	if (!strcmp(bench.tas, "tas_ch1.bin")) snprintf(path, sizeof path, "sdmc:/3ds/celeste3ds/logs/bench.txt"); else snprintf(path, sizeof path, "sdmc:/3ds/celeste3ds/logs/bench_%s.txt", bench.tas);
 #endif
 	FILE *f = fopen(path, "w");
 	if (!f) return;
+	writePerfHeader(f);
 	fprintf(f, "Celeste 3DS prototype - %s TAS benchmark (emulator numbers are approximate)\nconsole: %s\n", bench.tas, g_isNew3DS ? "New 3DS family (804 MHz requested)" : "Old 3DS family");
 	fprintf(f, "frames: %d, frames over 17.5ms: %d\n", bench.frames, bench.slow);
 	fprintf(f, "game update  avg %.2f ms  max %.2f ms\n", bench.update.avg(), bench.update.max);
@@ -2711,18 +2957,110 @@ static void fatalConsole(C3D_RenderTarget *&top, C3D_RenderTarget *&bottom, cons
 	}
 }
 
+// Track frame intervals without writing to the card during play. A slow
+// frame can include a normal VBlank wait, so report that separately.
+struct FrameSample {
+	unsigned frame;
+	int map, room;
+	bool stereo, bottom;
+	float total, update, audio, pages, pageWait, sync, top, lower, finish, prevGpu;
+};
+static struct FrameStats {
+	unsigned count = 0, slow = 0, severe = 0, reduced = 0, windowSlow = 0, stable = 0;
+	u64 previous = 0, elapsed = 0, playElapsed = 0;
+	unsigned playFrames = 0, playSlow = 0, playStereo = 0;
+	bool wasPlaying = false;
+	FrameSample worst = {}, recent[16] = {};
+	void add(u64 start, u64 audio, u64 pages, u64 sync, u64 top, u64 lower, u64 finish, bool bottom, bool playing, u64 firstUpdate, u64 firstAudio) {
+		const u64 end = svcGetSystemTick();
+		const u64 dt = previous ? end - previous : 0;
+		previous = end;
+		bool playInterval = playing && wasPlaying;
+		wasPlaying = playing;
+		if (!dt) return;
+		elapsed += dt;
+		++count;
+		if (g_reduceDecor) ++reduced;
+		const double total = ms(dt);
+		if (playInterval) {
+			++playFrames;
+			playElapsed += dt;
+			if (drewRight) ++playStereo;
+			if (total >= 40) ++playSlow;
+		}
+		if (total >= (playing ? 40 : 25)) {
+			FrameSample &r = recent[slow++ % 16];
+			r = {count, pagePhase == 1 ? pageMapIdx : -1, pagePhase == 1 ? pageRoom : -1,
+				stereoRight != nullptr, bottom, (float)total, (float)ms(audio-start + firstUpdate),
+				(float)ms(pages-audio + firstAudio), (float)ms(sync-pages), (float)ms(pageWaitTicks),
+				(float)ms(top-sync), (float)ms(lower-top), (float)ms(finish-lower),
+				(float)ms(end-finish), C3D_GetDrawingTime()};
+			if (total > worst.total) worst = r;
+			if (total >= 50) ++severe;
+			++windowSlow;
+		}
+		// Hysteresis: isolated loads do not lower detail. Recover after 3 quiet windows.
+		if (count % 30 == 0) {
+			if (windowSlow >= 3) g_reduceDecor = true;
+			if (windowSlow) stable = 0;
+			else if (++stable >= 3) g_reduceDecor = false;
+			windowSlow = 0;
+		}
+	}
+	void write() {
+		if (!count) return;
+		FILE *f = fopen(PERF_DIR "/frame-time.log", "w");
+		if (!f) return;
+		writePerfHeader(f);
+		fprintf(f, "frames=%u avg_fps=%.2f slow=%u ge50ms=%u reduced=%u\n",
+			count, count * 1000.0 / ms(elapsed), slow, severe, reduced);
+		fprintf(f, "play_frames=%u play_fps=%.2f play_ge40ms=%u play_stereo=%u\n",
+			playFrames, playElapsed ? playFrames * 1000.0 / ms(playElapsed) : 0., playSlow, playStereo);
+		fprintf(f, "slider_on=%u slider_zero=%u stereo_denied=%u right_draws=%u\n",
+			sliderOnFrames, sliderZeroFrames, stereoDenied, stereoDrawFrames);
+		fprintf(f, "gpu_cmd_kb=%u gpu_peak_pct=%.2f gpu_peak_map=%d gpu_peak_room=%d\n",
+			cmdBufferBytes >> 10, cmdPeak * 100.f, cmdPeakMap, cmdPeakRoom);
+		fprintf(f, "stereo_blocks=%u stereo_recoveries=%u stereo_fallback_frames=%u\n",
+			stereoFailures, stereoRecoveries, stereoFallbackFrames);
+		fprintf(f, "fallback_mountain=%u fallback_level_phase=%u\n", fallbackMountain, fallbackGameplay);
+		for (unsigned i = chapterCountLogged > 8 ? chapterCountLogged - 8 : 0; i < chapterCountLogged; ++i) {
+			const auto &s = chapterLoads[i % 8];
+			fprintf(f, "chapter=%d setup_ms=%.2f map_data_ms=%.2f graphics_ms=%.2f room_audio_ms=%.2f\n",
+				s.map, s.setup, s.data, s.graphics, s.room);
+		}
+		fprintf(f, "map_prefetch_hits=%u map_wait_ms=%.2f\n", mapHits, ms(mapWaitTicks));
+		fprintf(f, "model_cache_kb=%u model_restores=%u\n", (unsigned)(mountainBytes >> 10), mountainHits);
+		fprintf(f, "menu_cache_kb=%u menu_restores=%u heap_kb=%u\n", menuBytes >> 10, menuHits, (unsigned)(__ctru_heap_size >> 10));
+		fprintf(f, "sample frame map room stereo bottom total_ms update_ms audio_ms pages_ms page_wait_subset_ms sync_ms top_ms bottom_ms end_ms prev_gpu_ms\n");
+		auto print = [f](const char *name, const FrameSample &r) {
+			fprintf(f, "%s %u %d %d %d %d %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f\n",
+				name, r.frame, r.map, r.room, r.stereo, r.bottom, r.total, r.update, r.audio,
+				r.pages, r.pageWait, r.sync, r.top, r.lower, r.finish, r.prevGpu);
+		};
+		if (slow) print("worst", worst);
+		for (unsigned i = slow > 16 ? slow - 16 : 0; i < slow; ++i) print("recent", recent[i % 16]);
+		fclose(f);
+	}
+} frameStats;
+
 int main() {
 #ifdef CELESTE_REMOTE
 	remoteBoot();
 #endif
 	// New 3DS: request the 804 MHz clock + L2 cache. Only CPU headroom: the frame clock stays 60 Hz, so game timing and behaviour are unchanged.
 	// Memory budgets are unchanged too: the original 3DS is the target and the linear heap must stay at 52MB.
-	APT_CheckNew3DS(&g_isNew3DS);
+	if (R_SUCCEEDED(APT_CheckNew3DS(&g_isNew3DS))) consoleFamily = g_isNew3DS ? "New" : "Old";
+	initPerfLogs();
 	if (g_isNew3DS) osSetSpeedupEnable(true);
 	plat_log("boot: new3ds=%d commit avail %uK, linear heap %uK, main heap %uK\n", (int)g_isNew3DS, (unsigned)(g_commitAvail >> 10), (unsigned)(__ctru_linear_heap_size >> 10), (unsigned)(__ctru_heap_size >> 10));
 	romfsInit();
 	gfxInitDefault();
-	C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
+	// All stereo layers and the lower LCD share one command buffer per frame.
+	cmdBufferBytes = C3D_DEFAULT_CMDBUF_SIZE * (g_isNew3DS ? 4u : 2u);
+	while (!C3D_Init(cmdBufferBytes)) {
+		if (cmdBufferBytes <= C3D_DEFAULT_CMDBUF_SIZE) { gfxExit(); return 1; }
+		cmdBufferBytes /= 2;
+	}
 	C2D_Init(8192);
 	C2D_Prepare(); depth2D();
 #if defined(CELESTE_DEBUG) && !defined(CELESTE_REAL_BOTTOM)
@@ -2771,6 +3109,9 @@ int main() {
 	double updMs = 0, buildMs = 0, gpuMs = 0, audMs = 0, waitMs = 0, endMs = 0;
 	int bottomTimer = 0;
 #endif
+	u64 simDeadline = 0, firstUpdate = 0, firstAudio = 0;
+	bool halfFrame = false;
+	unsigned logicSteps = 0;
 	bool resumed = false; // this iteration is the first after sleep / HOME
 	while (aptMainLoop()) {
 #ifdef CELESTE_REMOTE
@@ -2789,6 +3130,25 @@ int main() {
 			lastFrame = svcGetSystemTick(); lastSec = osGetTime(); frames = 0;
 #endif
 		}
+		// Each pass polls fresh input and advances one 60 Hz tick. Only alternate
+		// gameplay ticks submit a frame. Never replay a backlog after a load.
+		bool paced = ok && game_playing();
+#ifdef CELESTE_DEBUG
+		paced = false;
+#endif
+		if (resumed) frameStats.previous = 0;
+		if (!paced || resumed) { simDeadline = 0; halfFrame = false; }
+		if (!halfFrame) { pageWaitTicks = 0; firstUpdate = firstAudio = 0; }
+		if (paced) {
+			constexpr u64 step = SYSCLOCK_ARM11 / 60;
+			u64 now = svcGetSystemTick();
+			if (!simDeadline || now > simDeadline + step) simDeadline = now;
+			if (now < simDeadline) svcSleepThread((simDeadline - now) * 1000000000ULL / SYSCLOCK_ARM11);
+			simDeadline += step;
+		}
+		++logicSteps;
+		const u64 perfStart = svcGetSystemTick();
+		u64 perfAudio = perfStart;
 		if (audioResync && --audioResync == 0) plat_snd_resume();
 		hidScanInput();
 		u32 held = hidKeysHeld();
@@ -2872,11 +3232,19 @@ int main() {
 #ifdef CELESTE_REMOTE
 			remotePhase("audio");
 #endif
+			perfAudio = svcGetSystemTick();
 			game_audio_update();
 #ifdef CELESTE_DEBUG
 			audMs = ms(svcGetSystemTick() - t0a);
 #endif
 			if (game_quit_requested()) break;
+			if (paced && game_playing() && !halfFrame && !resumed) {
+				halfFrame = true;
+				firstUpdate = perfAudio - perfStart;
+				firstAudio = svcGetSystemTick() - perfAudio;
+				continue;
+			}
+			halfFrame = false;
 		}
 
 #ifdef CELESTE_DEBUG
@@ -2888,12 +3256,21 @@ int main() {
 #ifdef CELESTE_REMOTE
 		const u64 hsPg = svcGetSystemTick();
 #endif
+		const u64 perfPages = svcGetSystemTick();
 		pgPoll(); pagesDemand(); pfStep();
 #ifdef CELESTE_REMOTE
 		const double hsPagesMs = hsMs(svcGetSystemTick() - hsPg); double hsVsyncMs = 0, hsFenceMs = 0, hsBotMs = -1, hsEndMs = 0;
 #endif
 		if (g_gfxError[0]) break; // a page or style import failed at boot or a map start: stop on the error screen below, never start a map with missing graphics (a demand load is not fatal: pagesDemand)
-		stereoPrepare(ok && g_isNew3DS && game_stereo_allowed() ? osGet3DSliderState() : 0.f);
+		drewRight = false;
+		const float depth = readStereoDepth(ok && g_isNew3DS && game_stereo_allowed(), resumed);
+		game_prepare_stereo(depth > 0.f);
+		stereoPrepare(depth, resumed);
+		if (depth > 0 && !stereoRight) {
+			if (game_stereo_mountain()) ++fallbackMountain;
+			if (pagePhase == 1) ++fallbackGameplay;
+		}
+		const u64 perfSync = svcGetSystemTick();
 #ifdef CELESTE_REMOTE
 		remotePhase("frame_begin (waits for the GPU)");
 #endif
@@ -2911,6 +3288,7 @@ int main() {
 		waitMs = ms(svcGetSystemTick() - dbgPreBegin);
 #endif
 #endif
+		const u64 perfTop = svcGetSystemTick();
 		rtInFrame = true;
 		// FrameBegin has waited for the previous screen swap. Keep the lower LCD monoscopic.
 		gfxSet3D(stereoRight != nullptr);
@@ -2946,18 +3324,22 @@ int main() {
 #ifdef TEST_SHORTCUTS
 		if (ok && shotMsg > 0) { game_draw_toast(shotOk ? "Screenshot saved" : "Screenshot FAILED"); shotMsg--; }
 #endif
+		const u64 perfLower = svcGetSystemTick();
 		static unsigned botPhase = 0;
 #ifdef CELESTE_REMOTE
 		const u64 hsBotT = svcGetSystemTick();
 #endif
-		const unsigned botInterval = g_isNew3DS ? 2u : 3u;
-		const bool drawBottom = bottom && botPhase++ % botInterval == 0;
+		const unsigned botInterval = g_reduceDecor ? (g_isNew3DS ? 3u : 4u) : (g_isNew3DS ? 2u : 3u);
+		botPhase += logicSteps;
+		logicSteps = 0;
+		const bool drawBottom = bottom && (botPhase >= botInterval || !frameStats.count || (pressedNow & KEY_TOUCH));
 		if (drawBottom) {
 			gpuPrepare(); screenClear(bottom, C3D_CLEAR_COLOR);
 			C2D_SceneBegin(bottom); C2D_ViewReset(); depth2D();
-			game_bottom_steps(botInterval);
+			game_bottom_steps(botPhase); botPhase = 0;
 			if (ok) game_render_bottom();
 		}
+		const u64 perfFinish = svcGetSystemTick();
 #ifdef CELESTE_REMOTE
 		if (drawBottom) hsBotMs = hsMs(svcGetSystemTick() - hsBotT);
 		HS_QUEUE(); const u64 hsEndT = svcGetSystemTick();
@@ -2972,6 +3354,14 @@ int main() {
 		u64 dbgPreEnd = svcGetSystemTick();
 #endif
 		C3D_FrameEnd(0); rtInFrame = false; rtFlushFree();
+		const float usage = C3D_GetCmdBufUsage();
+		if (usage > cmdPeak) {
+			cmdPeak = usage;
+			cmdPeakMap = pagePhase == 1 ? pageMapIdx : -1;
+			cmdPeakRoom = pagePhase == 1 ? pageRoom : -1;
+		}
+		if (drewRight) ++stereoDrawFrames;
+		if (ok) frameStats.add(perfStart, perfAudio, perfPages, perfSync, perfTop, perfLower, perfFinish, drawBottom, paced && game_playing(), firstUpdate, firstAudio);
 #ifdef CELESTE_DEBUG
 		endMs = ms(svcGetSystemTick() - dbgPreEnd);
 #endif
@@ -3038,6 +3428,11 @@ int main() {
 	hwtLeaving();
 #endif
 	game_save_flush(); plat_save_drain(); // menu Exit / HOME close: a pending debounced save is written before the process ends
+	frameStats.write();
+	if (*pendingMap) { LightEvent_Wait(&mapReady); free(prefetchedMap); }
+	free(mountainModel);
+	for (auto &entry : menuPixels) free(entry.pixels);
+	menuPixels.clear();
 	aptUnhook(&aptCookie);
 	stereoRelease(); gfxSet3D(false);
 	gspWaitForP3D();

@@ -167,7 +167,13 @@ static void trailUpdate() { // Snapshot.Update
 		t.percent += (t.rawDT ? RAW_DT : DT) / t.duration;
 	}
 }
-static void trailBake() { // BeforeRender: every snapshot with a hair into its cell (the buffer is rebuilt when one was added)
+void trailReleaseTarget() {
+	if (trailRt >= 0) plat_rt_free(trailRt);
+	trailRt = -2; trailDirty = true;
+}
+static void trailBake() {
+	// Use trailRender's sprite fallback instead of reserving a 1 MiB hair atlas.
+	if (stereoRequested) return; // BeforeRender: every snapshot with a hair into its cell (the buffer is rebuilt when one was added)
 	if (!trailDirty) return; trailDirty = false;
 	if (trailRt == -2) { trailRt = plat_rt_create(512, 512); if (trailRt >= 0) plat_rt_unit(trailRt); } if (trailRt < 0) return; // cell coordinates are texels (a 512 wide target would otherwise be drawn at 512 / 320)
 	plat_rt_set(trailRt); plat_rt_clear(0x00000000u);

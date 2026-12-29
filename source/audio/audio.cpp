@@ -358,7 +358,7 @@ namespace Audio {
 		for (auto &e : pool) {
 			if (!e.inUse || e.snapshot || e.state != PB_PLAYING) continue;
 			if (e.ev < 0 && e.mus < 0) { if (e.released) e.inUse = false; continue; }
-			if (e.voice >= 0 && !voiceActive(&e)) { e.voice = -1; e.state = PB_STOPPED; if (e.released) e.inUse = false; }
+			if (e.voice < 0 || !voiceActive(&e)) { e.voice = -1; e.state = PB_STOPPED; if (e.released) e.inUse = false; }
 			else applyVoice(&e);
 		}
 		for (auto &e : pool) if (e.inUse && e.released && e.state == PB_STOPPED) e.inUse = false;

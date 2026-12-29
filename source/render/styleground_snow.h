@@ -27,7 +27,7 @@ struct Snow : Backdrop {
 		Backdrop::update();
 		visibleFade = approach(visibleFade, isVisible() ? 1.f : 0.f, DT * 2.f);
 		if (fadeX) linearFade = fadeX->value(floorf(camX) + 160.f); // (scene as Level).Camera.X + 160
-		for (int i = 0, n = plat_low_power() ? 30 : 60; i < n; i++) {
+		for (int i = 0, n = (plat_low_power() || g_reduceDecor) ? 30 : 60; i < n; i++) {
 			Particle &p = particles[i];
 			p.x -= p.speed * DT;
 			p.y += sinf(p.sine) * p.speed * 0.2f * DT;
@@ -39,9 +39,11 @@ struct Snow : Backdrop {
 		float s = alpha * visibleFade * linearFade;
 		int a = (int)(255.f * s);
 		if (a <= 0) return;
-		for (int i = 0, n = plat_low_power() ? 30 : 60; i < n; i++) {
+		for (int i = 0, n = (plat_low_power() || g_reduceDecor) ? 30 : 60; i < n; i++) {
 			const Particle &p = particles[i];
-			float px = fmodf(fmodf(p.x - cx, 320.f) + 320.f, 320.f), py = fmodf(fmodf(p.y - cy, 180.f) + 180.f, 180.f);
+			float px = fmodf(p.x - cx, 320.f), py = fmodf(p.y - cy, 180.f);
+			if (px < 0.f) px += 320.f;
+			if (py < 0.f) py += 180.f;
 			rect(ceilf(px) - 1.f, ceilf(py) - 1.f, 1.f, 1.f, colors[p.color] | (uint32_t)a); // Draw.Pixel.DrawCentered(position, color)
 		}
 	}
@@ -67,7 +69,7 @@ struct WindSnowFG : Backdrop {
 		if (flag) { scaleX = fmaxf(1.f, fabsf(windX) / 100.f); rotation = approach(rotation, 0.f, DT * 8.f); }
 		else { scaleX = fmaxf(1.f, fabsf(windY) / 40.f); rotation = approach(rotation, -(float)M_PI / 2.f, DT * 8.f); }
 		scaleY = 1.f / fmaxf(1.f, scaleX * 0.25f);
-		for (int j = 0; j < (plat_low_power() ? 120 : 240); j++) {
+		for (int j = 0; j < ((plat_low_power() || g_reduceDecor) ? 120 : 240); j++) {
 			float value = sines[j % 16].value, zx, zy;
 			if (flag) { zx = windX + value * 10.f; zy = 20.f; } else { zx = 0.f; zy = windY * 3.f + value * 10.f; }
 			posX[j] += zx * DT; posY[j] += zy * DT;
@@ -78,7 +80,7 @@ struct WindSnowFG : Backdrop {
 		int a = (int)((float)(int)((float)colorA * visibleFade) * alpha); // Color * visibleFade * Alpha (the bytes truncate after each product)
 		if (a <= 0) return;
 		int num = windY == 0.f ? 240 : 144;
-		if (plat_low_power()) num /= 2;
+		if (plat_low_power() || g_reduceDecor) num /= 2;
 		const Sub &u = subs[snowSub];
 		plat_alpha = (float)a / 255.f;
 		for (int i = 0; i < 240 && i < num; i++) {

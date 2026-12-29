@@ -166,6 +166,7 @@ static void mapPrewarm() {
 }
 
 void startMap(int idx, const char *room) {
+	plat_load_mark(idx, 0);
 	if (idx == 0) assists().DashMode = 0; // LevelLoader: Session.Area.ID == 0 -> Assists.DashMode = Normal
 	// The outgoing scene can end during a frozen effect. Its routines no longer run to release these locks.
 	levelFrozen = false; cassHold = 0; timeRate = 1.f;
@@ -186,14 +187,18 @@ void startMap(int idx, const char *room) {
 	checkpointSessionApply(idx); // Session(area, checkpoint)
 	oldStatsCapture(idx); // Session.OldStats: the chapter's stats when it was entered
 	resumeApplyPending(); // SaveData.CurrentSession: the deserialized Session (resume.cpp)
+	prepareAmbience(idx);
 	plat_pages_map(idx);
 	plat_pages_area(areaOfMap(idx)); // the gameplay atlas pages of this map's area only (tools/convert.py Packer.mask_of)
 	plat_pages_phase(1); // the gameplay atlas pages replace the Overworld-only ones (3DS linear heap)
+	plat_load_mark(idx, 1);
 	if (!loadMap(mapNames[idx])) { printf("startMap: loadMap(%s) FAILED\n", mapNames[idx]); return; }
 	printf("startMap: %s OK (%d rooms)\n", mapNames[idx], (int)map.rooms.size());
 	aniTilesLoad(mapNames[idx]); // AnimatedTiles of the map-wide SolidTiles (<map>.ani)
 	decalFxLoad(mapNames[idx]); // Decal behaviours (<map>.dcl)
+	plat_load_mark(idx, 2);
 	styleLoad(mapNames[idx]); // Level.Background / Foreground = MapData.CreateBackdrops(Style)
+	plat_load_mark(idx, 3);
 	areaMusicBegin(idx); // AreaData.OnLevelBegin: OldSiteChaseMusicHandler / TempleEndingMusicHandler (audio/area_music.cpp)
 	int first = roomAt(0, 0);                              // MapData.StartLevel: the room at (0,0)
 	if (room && *room) for (size_t i = 0; i < map.rooms.size(); i++) if (map.rooms[i].name == room) first = (int)i;
@@ -216,6 +221,7 @@ void startMap(int idx, const char *room) {
 	if (wipeInLeft == WIPE_ENTRY) entryWipeStart(); // Level.LoadLevel: intro != Respawn / Fall -> new SpotlightWipe(this, wipeIn: true), FocusPoint = RespawnPoint - Camera.Position
 	else if (wipeInLeft > 0) deathWipeStart(true);  // Respawn / Fall: DoScreenWipe(wipeIn: true)
 	mapPrewarm();
+	plat_load_mark(idx, 4);
 }
 void game_set_start(int mapIdx, const char *room) { startCheckpoint.clear(); startMapIdx = mapIdx; startRoom = room ? room : ""; }
 

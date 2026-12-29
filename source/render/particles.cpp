@@ -19,6 +19,8 @@ const PColor pcHot[3] = {pcHex(0xff8933), pcHex(0xf25e29), pcHex(0xd01c01)}, pcC
 PChooser pcChooser(std::initializer_list<int> l) { PChooser c; for (int s : l) if (c.n < 8) c.subs[c.n++] = s; return c; } // Chooser<MTexture> (uniform weights)
 int pcTex(const char *name) { return findSub(name); }
 Particle psBg[400], psMid[400], psFg[800];
+// One bit per ring slot. Iterate in slot order to preserve alpha blending.
+static uint32_t psLive[3][25] = {};
 static int psNext[3] = {0, 0, 0};
 static Particle *psPool(int sys) { return sys == PS_BG ? psBg : sys == PS_MID ? psMid : psFg; }
 static int psSize(int sys) { return sys == PS_FG ? 800 : 400; }
@@ -41,8 +43,14 @@ static void psMake(Particle &p, const PType &t, float px, float py, float dir, P
 	p.spin = prRange(t.spinMin, t.spinMax);
 	if (t.spinFlippedChance) p.spin *= prChoose2() ? 1.f : -1.f;
 }
+static Particle &psAllocate(int sys) {
+	int i = psNext[sys];
+	psNext[sys] = (i + 1) % psSize(sys);
+	psLive[sys][i >> 5] |= 1u << (i & 31);
+	return psPool(sys)[i];
+}
 static void psCreate(int sys, const PType &t, float px, float py, float dir, PColor col) { // ParticleSystem.Emit: the particle is created in the next slot of the ring
-	Particle &p = psPool(sys)[psNext[sys]]; psNext[sys] = (psNext[sys] + 1) % psSize(sys);
+	Particle &p = psAllocate(sys);
 	psMake(p, t, px, py, dir, col);
 }
 void pEmit(int sys, const PType &t, float x, float y) { psCreate(sys, t, x, y, t.direction, t.color); }                                   // Emit(type, position)
@@ -53,10 +61,10 @@ void pEmitN(int sys, const PType &t, int n, float x, float y, float rx, float ry
 void pEmitNDir(int sys, const PType &t, int n, float x, float y, float rx, float ry, float dir) { for (int i = 0; i < n; i++) pEmitDir(sys, t, prRange(x - rx, x + rx), prRange(y - ry, y + ry), dir); }
 static void pEmitNCol(int sys, const PType &t, int n, float x, float y, float rx, float ry, PColor c) { for (int i = 0; i < n; i++) pEmitCol(sys, t, prRange(x - rx, x + rx), prRange(y - ry, y + ry), c); }
 void pEmitNColDir(int sys, const PType &t, int n, float x, float y, float rx, float ry, PColor c, float dir) { for (int i = 0; i < n; i++) pEmitColDir(sys, t, prRange(x - rx, x + rx), prRange(y - ry, y + ry), c, dir); }
-static void psClear(int sys) { Particle *p = psPool(sys); for (int i = 0; i < psSize(sys); i++) p[i].active = false; }                                // ParticleSystem.Clear
+static void psClear(int sys) { for (auto &bits : psLive[sys]) bits = 0; Particle *p = psPool(sys); for (int i = 0; i < psSize(sys); i++) p[i].active = false; }                                // ParticleSystem.Clear
 void psClearRect(int sys, float l, float t, float r, float b, bool inside) { // ClearRect: clears the particles that are (not) strictly inside the rectangle
 	Particle *p = psPool(sys);
-	for (int i = 0; i < psSize(sys); i++) { bool in = p[i].x > l && p[i].y > t && p[i].x < r && p[i].y < b; if (in == inside) p[i].active = false; }
+	for (int i = 0; i < psSize(sys); i++) { bool in = p[i].x > l && p[i].y > t && p[i].x < r && p[i].y < b; if (in == inside) { p[i].active = false; psLive[sys][i >> 5] &= ~(1u << (i & 31)); } }
 }
 void particlesClearAll() { for (int s = 0; s < 3; s++) psClear(s); }
 static void particleUpdate(Particle &p, float dt) { // Particle.Update(delta)
@@ -77,7 +85,7 @@ static void particleUpdate(Particle &p, float dt) { // Particle.Update(delta)
 	}
 	p.x += p.sx * dt; p.y += p.sy * dt;
 	p.sx += t.accel.x * dt; p.sy += t.accel.y * dt;
-	{ float len = sqrtf(p.sx * p.sx + p.sy * p.sy), m = t.friction * dt; if (len <= m) { p.sx = p.sy = 0.f; } else if (len > 0.f) { p.sx -= p.sx / len * m; p.sy -= p.sy / len * m; } } // Calc.Approach(Speed, Zero, Friction * dt)
+	if (t.friction != 0.f) { float len = sqrtf(p.sx * p.sx + p.sy * p.sy), m = t.friction * dt; if (len <= m) { p.sx = p.sy = 0.f; } else if (len > 0.f) { p.sx -= p.sx / len * m; p.sy -= p.sy / len * m; } } // Calc.Approach(Speed, Zero, Friction * dt)
 	if (t.speedMultiplier != 1.f) { if (t.powDt != dt || t.powMul != t.speedMultiplier) { t.powK = (float)pow((double)t.speedMultiplier, (double)dt); t.powDt = dt; t.powMul = t.speedMultiplier; } float k = t.powK; p.sx *= k; p.sy *= k; } // same value as recomputing pow per particle
 	if (t.scaleOut) p.size = p.startSize * easeCubeOut(num2);
 }
@@ -94,12 +102,23 @@ void pEmitterSimulate(int sys, const PType &t, float x, float y, float rx, float
 			float px = prRange(x - rx, x + rx), py = prRange(y - ry, y + ry); // Entity.Position + Position + Calc.Random.Range(-Range, Range)
 			Particle p; psMake(p, t, px, py, dir, t.color);
 			float duration2 = duration - interval * (float)i;
-			if (particleSimulateFor(p, duration2)) { psPool(sys)[psNext[sys]] = p; psNext[sys] = (psNext[sys] + 1) % psSize(sys); } // ParticleSystem.Add
+			if (particleSimulateFor(p, duration2)) { psAllocate(sys) = p; } // ParticleSystem.Add
 		}
 	}
 }
 void particlesUpdate() { // ParticleSystem.Update of the three systems (they are entities: they run on the level's update frames, not during the freeze)
-	for (int s = 0; s < 3; s++) { Particle *p = psPool(s); int n = psSize(s); for (int i = 0; i < n; i++) if (p[i].active) particleUpdate(p[i], p[i].type->useActualDeltaTime ? RAW_DT : DT); }
+	for (int s = 0; s < 3; ++s) {
+		Particle *pool = psPool(s);
+		for (int base = 0; base < psSize(s); base += 32) {
+			auto &live = psLive[s][base >> 5];
+			for (uint32_t bits = live; bits; bits &= bits - 1) {
+				int bit = __builtin_ctz(bits);
+				Particle &p = pool[base + bit];
+				if (p.active) particleUpdate(p, p.type->useActualDeltaTime ? RAW_DT : DT);
+				if (!p.active) live &= ~(1u << bit);
+			}
+		}
+	}
 }
 static int psWhiteSub = -2;
 void particlesRender(int sys, float cx, float cy) { // Particle.Render for every active particle
@@ -110,8 +129,9 @@ void particlesRender(int sys, float cx, float cy) { // Particle.Render for every
 #endif
 	for (int pass = 0; pass < 2; pass++) {
 		bool textured = pass == 1;
-		for (int i = 0; i < n; i++) {
-			const Particle &p = ps[i];
+		for (int base = 0; base < n; base += 32)
+		for (uint32_t bits = psLive[sys][base >> 5]; bits; bits &= bits - 1) {
+			const Particle &p = ps[base + __builtin_ctz(bits)];
 			if (!p.active || (p.tex >= 0) != textured || p.color.a <= 0.f) continue;
 			float x = (float)(int)p.x - cx, y = (float)(int)p.y - cy;
 			if (x < -16.f || y < -16.f || x > VIEW_W + 16.f || y > VIEW_H + 16.f) continue;

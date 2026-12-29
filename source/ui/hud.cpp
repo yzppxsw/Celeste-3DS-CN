@@ -344,7 +344,7 @@ static void btSnow() {
 	if (btSnowSub < 0) return;
 	const Sub &u = subs[btSnowSub];
 	plat_additive(true);
-	for (const BtFlake &f : btFlakes) { drawCalls++; plat_alpha = f.alpha * f.alpha * (uiMode == UI_PLAY ? 0.18f : 0.65f); float sc = f.scale * 0.36f; plat_draw_rot(u.page, u.x, u.y, u.w, u.h, f.x, f.y, u.w * 0.5f, u.h * 0.5f, sc, sc, f.rot, 0); } // premultiplied (a, a, a, a) x additive alpha: tex * a * a
+	for (int i = 0; i < (g_reduceDecor ? 24 : 50); ++i) { const BtFlake &f = btFlakes[i]; drawCalls++; plat_alpha = f.alpha * f.alpha * (uiMode == UI_PLAY ? 0.18f : 0.65f); float sc = f.scale * 0.36f; plat_draw_rot(u.page, u.x, u.y, u.w, u.h, f.x, f.y, u.w * 0.5f, u.h * 0.5f, sc, sc, f.rot, 0); } // premultiplied (a, a, a, a) x additive alpha: tex * a * a
 	plat_alpha = 1.f;
 	plat_additive(false);
 }

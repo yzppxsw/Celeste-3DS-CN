@@ -12,7 +12,7 @@ static inline int fxDivisor() {
 #ifdef FX_FORCE_ON
 	if (getenv("FXQ")) return atoi(getenv("FXQ")) >= 1 ? 2 : 1;
 #endif
-	return settings.FxQuality >= 1 ? 2 : 1; }
+	return (stereoRequested || settings.FxQuality >= 1) ? 2 : 1; }
 extern VertexLight playerLight;
 extern float lvBloomBase , lvBloomStrength;
 extern std::string cgLast;
@@ -22,6 +22,7 @@ float fxAreaBloomBase(int a);
 const char *fxAreaColorGrade(int a);
 void backgroundFadeInAdd(uint32_t color, float delay, float duration);
 struct TrailHair { int n = 0, facing = 1, frame = 0; float hx[8] = {0}, hy[8] = {0}, sx = 1.f; };
+void trailReleaseTarget();
 void trailDrawHair(const TrailHair &h, float ox, float oy, float k);
 struct TrailSnapshot { // TrailManager.Snapshot, the Image part frozen at Add: the frame, its origin, the sprite offset and the Scale
 	bool hasHair = false; TrailHair hair; // PlayerHair: baked into the shared buffer (cell = the slot index), drawn tinted

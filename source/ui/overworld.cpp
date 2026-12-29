@@ -198,12 +198,12 @@ struct OuiTitleScreen : Oui {
 	static const int ReflectionSliceSize = 4;
 	static const int TitleW = 1468, TitleH = 311; // GFX.Gui["title"] frame
 	int reflections = 0;
-#ifdef PORT_BUILD
-	#define PORT_BUILD_STR_(x) #x
-	#define PORT_BUILD_STR(x) PORT_BUILD_STR_(x)
-	const char *version = "v.1.4.0.0  build " PORT_BUILD_STR(PORT_BUILD); // "v." + Celeste.Instance.Version (PlayMode Normal: no suffix; FMOD live update off) + this port's build number (same N as the CIA version and the QR url, injected by package_cia.sh)
+#ifdef PORT_STABLE
+	#define PORT_STABLE_STR_(x) #x
+	#define PORT_STABLE_STR(x) PORT_STABLE_STR_(x)
+	const char *version = "stable " PORT_STABLE_STR(PORT_STABLE);
 #else
-	const char *version = "v.1.4.0.0  build dev"; // not built through package_cia.sh (host / debug builds)
+	const char *version = "dev";
 #endif
 
 	OuiTitleScreen() {
@@ -369,7 +369,7 @@ static int mbScene = -2, mbA = -2, mbB = -2, mbMask = -2;
 static bool mbOn = false; // this frame draws the mountain into mbScene
 static void mountainBlurBegin() {
 	mbOn = false;
-	if (!fxPassOn(FXP_MOUNTAINBLUR)) return;
+	if (stereoRequested || !fxPassOn(FXP_MOUNTAINBLUR)) return;
 	if (mbScene == -2) { mbScene = plat_rt_create3d(UI_W, UI_H); mbA = plat_rt_create(MB_W, MB_H); mbB = plat_rt_create(MB_W, MB_H); }
 	if (mbMask == -2) { // the fade factor per half-size pixel, grey in rgb and a; the texture is a power of two, the mask in its top-left corner
 		std::vector<uint8_t> px((size_t)256 * 128 * 4, 255);
@@ -411,6 +411,19 @@ static void mountainBlurEnd() {
 static void mountainBlurFree() {
 	for (int *r : {&mbScene, &mbA, &mbB}) { if (*r >= 0) plat_rt_free(*r); *r = -2; }
 	if (mbMask >= 0) plat_fxtex_free(mbMask); mbMask = -2;
+}
+
+static void releaseLevelTargets() {
+	effectsTargetsReset();
+	distortReleaseTargets();
+	trailReleaseTarget();
+}
+void game_prepare_stereo(bool requested) {
+	if (requested == stereoRequested) return;
+	stereoRequested = requested;
+	// Outside the GPU frame so a slider change can reclaim VRAM immediately.
+	mountainBlurFree();
+	releaseLevelTargets();
 }
 
 void Overworld::render() {
@@ -509,6 +522,7 @@ void overworldBegin(int startMode, bool unlockAll, HiresSnow *snow) { // Engine.
 	testShortcutUnlock = unlockAll; cheatRefresh();
 	levelSoundsEnd(); // the Level scene (if any) ends
 	overworldEnd();
+	releaseLevelTargets();
 	tileCacheFree(); plat_pages_phase(0); // the Overworld-only atlas pages replace the gameplay ones (3DS linear heap), before the mountain loads
 	uiMode = UI_OVERWORLD; uiIndex = 0;
 	guiButtonsLoad();

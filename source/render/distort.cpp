@@ -82,6 +82,11 @@ bool distortWanted() {
 }
 static void distortFree() { if (dsMap >= 0) plat_rt_free(dsMap); if (dsTex >= 0) plat_fxtex_free(dsTex); if (dsHollow >= 0) plat_fxtex_free(dsHollow); dsHollow = -2; dsMap = dsTex = -2; dsFailed = false; }
 static int dsSnap = -2; bool dsGpuOn = true;
+void distortReleaseTargets() {
+	distortFree();
+	if (dsSnap >= 0) plat_rt_free(dsSnap);
+	dsSnap = -2;
+}
 static bool dsSnapInit() { if (dsSnap == -2) { dsSnap = plat_rt_create(VIEW_W, LG_H); if (dsSnap < 0) { dsSnap = -1; game_log("distort: no snapshot target, CPU pass"); } } return dsSnap >= 0; }
 static void dsSnapshot(int gp) { plat_rt_set(dsSnap); GlitchRun all = {0, 0, VIEW_W, LG_H, 0, 0, VIEW_W, LG_H}; plat_rt_copy_runs(gp, &all, 1); }
 // Game rate < 1 (Distort.fx desaturation, k = 1 - rate): the Gameplay target := its own desaturated copy
