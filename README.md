@@ -37,7 +37,7 @@
 [查看本次发行说明](https://github.com/yzppxsw/Celeste-3DS-CN/releases/tag/stable-1.7) · [填写反馈](https://github.com/yzppxsw/Celeste-3DS-CN/issues/new?template=playtest.md)
 
 1. 记下章节、位置、触发动作和大致游玩时长。**从游戏内正常退出**，等回到 HOME 或启动器后关机取卡。请在下次启动游戏前复制日志，以免同名文件被覆盖。
-2. 打开卡根目录下的 `3ds/celeste3ds/logs/`，复制同一次测试的 **`frame-time.log`** 和 **`audio-stream.log`**。前者用于分析帧率、逻辑 Hz、加载和 3D，后者用于分析音乐和音效。若反馈离开关卡时的声音问题，请同时附上本次的 `audio-exit.log`。打开两份文件，首行应含 `version=stable_1.6 build=28` 和机型。机型识别有误请手动注明。
+2. 打开卡根目录下的 `3ds/celeste3ds/logs/`，复制同一次测试的 **`frame-time.log`** 和 **`audio-stream.log`**。前者用于分析帧率、逻辑 Hz、加载和 3D，后者用于分析音乐和音效。若反馈离开关卡时的声音问题，请同时附上本次的 `audio-exit.log`。打开两份文件，首行应含 `version=stable_1.7 build=28` 和机型。机型识别有误请手动注明。
 3. 在电脑上只选中这两个文件，右键压缩为 ZIP，例如 `New3DSLL-1.7-Ch5.zip`。不同测试请分开压缩。**只上传日志**，不要上传整个游戏文件夹、存档、游戏资源、DSP 固件或设备序列号。
 4. 登录 GitHub，点击 [填写众测反馈](https://github.com/yzppxsw/Celeste-3DS-CN/issues/new?template=playtest.md)。填写机型、启动方式、章节、操作、声音和 3D 状态。把 ZIP 拖进正文编辑框，等附件上传完并显示链接后点击 **Create / Submit new issue**。如果已有相同问题，也可在[现有 Issues](https://github.com/yzppxsw/Celeste-3DS-CN/issues) 下补充。帖子和附件公开可见，提交前请检查内容。
 5. 崩溃或卡死可能来不及写入日志。没有新日志也可以发帖，请写清最后一步、能否复现、音乐是否继续，并附去掉个人信息的错误画面照片。旧日志请标注为上次运行。若存档异常，先保留卡上的文件和电脑备份，避免反复覆盖。
