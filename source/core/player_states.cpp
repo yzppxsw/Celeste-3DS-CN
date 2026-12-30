@@ -33,9 +33,15 @@ void Player::callDashEvents() {
 		  if (!e.up) Audio::Play("event:/game/05_mirror_temple/swapblock_move_end", cxs, cys); else Audio::EntSource(si * 8, cxs, cys).Play("event:/game/05_mirror_temple/swapblock_move"); }
 		if (e.fx >= 0.2f) e.speed = e.len; else e.speed = lerpf(e.len * 0.333f, e.len, e.fx / 0.2f);
 	}
+	// A new dash ends any previous boost. Stop its loop before clearing BoostingPlayer.
+	for (size_t i = 0; i < ents.size(); ++i) {
+		Ent &e = ents[i];
+		if ((int)i == curBooster || e.type != E_BOOSTER || !e.flag) continue;
+		if (e.d.flags & 1) Audio::EntSource((int)i * 8, e.fx, e.fy).Stop(false);
+		e.flag = false;
+	}
 	if (curBooster < 0) {
 		hubBoosting = false;
-		for (Ent &e : ents) if (e.type == E_BOOSTER && e.flag) e.flag = false; // Booster.OnPlayerDashed
 	} else {
 		ents[curBooster].flag = true; // Booster.PlayerBoosted: BoostingPlayer
 		{ bool red = ents[curBooster].d.flags & 1; Ent &bo = ents[curBooster];

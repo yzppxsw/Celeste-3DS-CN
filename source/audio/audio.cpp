@@ -5,6 +5,9 @@
 // SetParameter/CreateInstance/IsPlaying, buses and VCAs, snapshots, SetMusic/SetAmbience/SetMusicParam/
 // SetAltMusic, AudioState.Apply. What the renders cannot reproduce is listed in ROADMAP.md ("Audio").
 #include "game_internal.h"
+#ifdef __3DS__
+#include "platform/perf_log.h"
+#endif
 #pragma once
 
 uint32_t audioHash(const char *s) { // matches tools/audio/convert_sfx.py fnv1a
@@ -375,6 +378,28 @@ namespace Audio {
 	std::map<int, SoundSource> entSources;
 	SoundSource &EntSource(int key, float x, float y) { SoundSource &s = entSources[key]; s.ownX = x; s.ownY = y; return s; }
 	void RoomSourcesClear() { for (auto &s : roomSources) s.Stop(false); roomSources.clear(); for (auto &kv : entSources) kv.second.Stop(false); entSources.clear(); }
+#ifdef __3DS__
+	void LogLevelExitSources(const char *step) {
+		static bool wroteHeader = false;
+		FILE *f = fopen(AUDIO_EXIT_LOG, wroteHeader ? "a" : "w");
+		if (!f) return;
+		if (!wroteHeader) { writePerfHeader(f); wroteHeader = true; }
+		const PerfScene scene = perfScene();
+		unsigned count = 0;
+		for (auto &e : pool) {
+			if (!e.inUse || e.snapshot || e.state != PB_PLAYING || e.voice < 0 || !voiceActive(&e)) continue;
+			const char *type = &e == currentMusicEvent ? "music" :
+				&e == currentAltMusicEvent ? "alt_music" : &e == currentAmbientEvent ? "ambience" : "event";
+			fprintf(f, "exit=%s frame=%u map=%d room=%d type=%s loop=%d paused=%d voice=%d path=%s\n",
+			        step, scene.frame, scene.map, scene.room, type, (int)e.loop,
+			        (int)(e.paused || busPaused[e.bus]), e.voice, e.name);
+			++count;
+		}
+		fprintf(f, "exit=%s frame=%u map=%d room=%d active=%u\n",
+		        step, scene.frame, scene.map, scene.room, count);
+		fclose(f);
+	}
+#endif
 	void RoomSourceAdd(const char *eventPath, float x, float y) {
 		if (!eventPath || !*eventPath || !strcmp(eventPath, "null") || roomSources.size() >= 64) return;
 		roomSources.emplace_back(); SoundSource &s = roomSources.back();

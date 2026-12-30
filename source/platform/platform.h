@@ -290,6 +290,8 @@ bool game_stereo_allowed();
 inline bool stereoRequested = false;
 void game_prepare_stereo(bool requested);
 bool game_playing();
+bool game_render_60fps();
+void game_set_render_60fps(bool enabled);
 bool game_stereo_mountain();
 bool plat_stereo_begin();
 void plat_stereo_layer(StereoPlane plane, bool flip = false);

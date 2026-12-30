@@ -53,7 +53,14 @@ void saveRedo(const std::vector<int> &slots) {
 		else if (s == RES_SLOT_BASE + profSlot) { if (!file) resumeWrite(); }
 	}
 }
-void levelSoundsEnd() { lightningAmbienceStop(); goldenSnapshotEnd(); bridgeStopCollapseLoop(); for (SandLava &s : slv) s.loopSfx.Stop(); } // Scene change: the Level's persistent SoundSources (DisposeOnTransition = false) are removed with it
+void levelSoundsEnd() {
+	lightningAmbienceStop();
+	goldenSnapshotEnd();
+	bridgeStopCollapseLoop();
+	for (SandLava &s : slv) s.loopSfx.Stop();
+	Audio::RoomSourcesClear(); // Includes the red booster's looping entity sound.
+	Audio::SetAltMusic(nullptr);
+}
 void game_reset() {
 	levelSoundsEnd();
 	csRunning = false; csCamFree = false; csFadeAlpha = csFlashAlpha = csWipeLeft = 0; pcReset(); csSides.clear(); goneEnts.clear(); berryClearAll(); sessionReset(); heldKeys.clear(); sessFlags.clear(); sessCounters.clear(); particlesClearAll(); darkRoomAlpha = 0.75f; zoomResetState(); lvScreenPadding = 0.f; csForceInputOn = false; lvlVisited.clear(); chaseClear(); talkOwner = -1; talkUiClear(); csNpc = 0; csBadeline = badelineSeen = csEnd2 = false; frameCounter = 0; deathCount = 0; freezeTimer = 0; trans.active = false; tas.active = false;

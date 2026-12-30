@@ -3058,7 +3058,48 @@ struct FrameSample {
 	float total, update, audio, pages, pageWait, sync, top, lower, finish, prevGpu;
 	const char *phase;
 };
+// Fixed 60 Hz game ticks. Under ordinary render overruns, keep the scheduled
+// deadline and skip drawing until the simulation catches up.
+constexpr u64 simStepTicks = SYSCLOCK_ARM11 / 60;
+constexpr unsigned maxLogicStepsPerDraw = 4;
+static unsigned discardOldTicks(u64 now, u64 &deadline) {
+	if (now < deadline || now - deadline < simStepTicks * maxLogicStepsPerDraw) return 0;
+	const u64 skipped = (now - deadline) / simStepTicks;
+	deadline = now;
+	return (unsigned)skipped;
+}
+struct FrameRun {
+	unsigned start = 0, frames = 0, ge20 = 0, ge34 = 0, ge50 = 0;
+	int map = -1, room = -1, target = 30;
+	bool stereo = false, wantsStereo = false;
+	double total = 0, shortest = 0, longest = 0;
+	unsigned logicTicks = 0, skippedTicks = 0;
+};
 static struct FrameStats {
+	FrameRun runs[128] = {};
+	unsigned runCount = 0;
+	bool runActive = false;
+	void sampleRun(double dt, bool eligible, bool wantsStereo, unsigned logicTicks, unsigned skippedTicks) {
+		if (!eligible) { runActive = false; return; }
+		const int target = game_render_60fps() ? 60 : 30;
+		FrameRun &current = runs[(runCount + 127) % 128];
+		if (!runActive || current.target != target || current.stereo != drewRight ||
+		    current.wantsStereo != wantsStereo || current.map != pageMapIdx || current.room != pageRoom) {
+			// The interval ending at a mode or room change belongs to both frames.
+			runs[runCount++ % 128] = {count, 0, 0, 0, 0, pageMapIdx, pageRoom, target, drewRight, wantsStereo};
+			runActive = true;
+			return;
+		}
+		if (!current.frames || dt < current.shortest) current.shortest = dt;
+		if (dt > current.longest) current.longest = dt;
+		current.total += dt;
+		current.logicTicks += logicTicks;
+		current.skippedTicks += skippedTicks;
+		++current.frames;
+		if (dt >= 20) ++current.ge20;
+		if (dt >= 34) ++current.ge34;
+		if (dt >= 50) ++current.ge50;
+	}
 	unsigned count = 0, slow = 0, severe = 0, reduced = 0, windowSlow = 0, stable = 0;
 	u64 previous = 0, elapsed = 0, playElapsed = 0;
 	unsigned playFrames = 0, playSlow = 0, playStereo = 0;
@@ -3067,7 +3108,7 @@ static struct FrameStats {
 	unsigned lastLoad = 0, fallbackCount = 0, lastFallbackFrames = 0;
 	bool inFallback = false;
 	PerfScene fallbacks[64] = {};
-	void add(u64 start, u64 audio, u64 pages, u64 sync, u64 top, u64 lower, u64 finish, bool bottom, bool playing, u64 firstUpdate, u64 firstAudio) {
+	void add(u64 start, u64 audio, u64 pages, u64 sync, u64 top, u64 lower, u64 finish, bool bottom, bool playing, bool wantsStereo, u64 firstUpdate, u64 firstAudio, unsigned logicTicks, unsigned skippedTicks) {
 		const u64 end = svcGetSystemTick();
 		const u64 dt = previous ? end - previous : 0;
 		previous = end;
@@ -3079,9 +3120,10 @@ static struct FrameStats {
 		lastFallbackFrames = stereoFallbackFrames;
 		if (fallback && !inFallback) fallbacks[fallbackCount++ % 64] = perfScene();
 		inFallback = fallback;
-		if (!dt) return;
+		if (!dt) { runActive = false; return; }
 		elapsed += dt;
 		++count;
+		sampleRun(ms(dt), playInterval && !loadFrame && !strcmp(game_perf_phase(), "play"), wantsStereo, logicTicks, skippedTicks);
 		if (g_reduceDecor) ++reduced;
 		const double total = ms(dt);
 		if (playInterval) {
@@ -3118,6 +3160,15 @@ static struct FrameStats {
 			count, count * 1000.0 / ms(elapsed), slow, severe, reduced);
 		fprintf(f, "play_frames=%u play_fps=%.2f play_ge40ms=%u play_stereo=%u\n",
 			playFrames, playElapsed ? playFrames * 1000.0 / ms(playElapsed) : 0., playSlow, playStereo);
+		fprintf(f, "fps_run_overflow=%u\n", runCount > 128 ? runCount - 128 : 0);
+		for (unsigned i = runCount > 128 ? runCount - 128 : 0; i < runCount; ++i) {
+			const auto &r = runs[i % 128];
+			if (!r.frames || r.total <= 0) continue;
+			fprintf(f, "fps_run target=%d stereo=%d wants_stereo=%d map=%d room=%d start=%u frames=%u fps=%.2f min_ms=%.2f avg_ms=%.2f max_ms=%.2f ge20=%u ge34=%u ge50=%u logic_ticks=%u logic_hz=%.2f skipped_ticks=%u\n",
+			        r.target, (int)r.stereo, (int)r.wantsStereo, r.map, r.room, r.start, r.frames,
+			        1000. * r.frames / r.total, r.shortest, r.total / r.frames, r.longest, r.ge20, r.ge34, r.ge50,
+			        r.logicTicks, 1000. * r.logicTicks / r.total, r.skippedTicks);
+		}
 		fprintf(f, "slider_on=%u slider_zero=%u stereo_denied=%u right_draws=%u\n",
 			sliderOnFrames, sliderZeroFrames, stereoDenied, stereoDrawFrames);
 		fprintf(f, "gpu_cmd_kb=%u gpu_peak_pct=%.2f gpu_peak_map=%d gpu_peak_room=%d\n",
@@ -3228,8 +3279,8 @@ int main() {
 	int bottomTimer = 0;
 #endif
 	u64 simDeadline = 0, firstUpdate = 0, firstAudio = 0;
-	bool halfFrame = false;
-	unsigned logicSteps = 0;
+	unsigned logicSteps = 0, skippedTicks = 0;
+	bool bottomTouchPending = false;
 	bool resumed = false; // this iteration is the first after sleep / HOME
 	while (aptMainLoop()) {
 #ifdef CELESTE_REMOTE
@@ -3248,23 +3299,29 @@ int main() {
 			lastFrame = svcGetSystemTick(); lastSec = osGetTime(); frames = 0;
 #endif
 		}
-		// Each pass polls fresh input and advances one 60 Hz tick. Only alternate
-		// gameplay ticks submit a frame. Never replay a backlog after a load.
+		// Each pass polls fresh input and advances one fixed logic tick.
+		// The renderer consumes the latest state when it can submit a frame.
 		bool paced = ok && game_playing();
 #ifdef CELESTE_DEBUG
 		paced = false;
 #endif
 		perfFrame = frameStats.count + 1;
 		if (resumed) frameStats.previous = 0;
-		if (!paced || resumed) { simDeadline = 0; halfFrame = false; }
-		if (!halfFrame) { pageWaitTicks = 0; firstUpdate = firstAudio = 0; }
-		if (paced) {
-			constexpr u64 step = SYSCLOCK_ARM11 / 60;
-			u64 now = svcGetSystemTick();
-			if (!simDeadline || now > simDeadline + step) simDeadline = now;
-			if (now < simDeadline) svcSleepThread((simDeadline - now) * 1000000000ULL / SYSCLOCK_ARM11);
-			simDeadline += step;
+		if (!paced || resumed) simDeadline = 0;
+		if (resumed) { logicSteps = 0; bottomTouchPending = false; }
+		if (!logicSteps) {
+			pageWaitTicks = 0;
+			firstUpdate = firstAudio = 0;
+			skippedTicks = 0;
 		}
+		if (paced) {
+			const u64 now = svcGetSystemTick();
+			if (!simDeadline) simDeadline = now;
+			skippedTicks += discardOldTicks(now, simDeadline);
+			if (now < simDeadline) svcSleepThread((simDeadline - now) * 1000000000ULL / SYSCLOCK_ARM11);
+			simDeadline += simStepTicks;
+		}
+		const unsigned tickLoadSerial = loadSerial;
 		++logicSteps;
 		const u64 perfStart = svcGetSystemTick();
 		u64 perfAudio = perfStart;
@@ -3273,6 +3330,7 @@ int main() {
 		u32 held = hidKeysHeld();
 		u32 pressedNow = hidKeysDown();
 		if (resumed) { held = 0; pressedNow = 0; } // ignore buttons held across the suspension
+		bottomTouchPending |= (pressedNow & KEY_TOUCH) != 0;
 #ifdef TEST_SHORTCUTS // FPS counter and the mountain diagnostics are test-build only
 		static bool showFps = false; static double fpsValue = 0; static u64 fpsT0 = osGetTime(); static int fpsFrames = 0;
 		fpsFrames++;
@@ -3357,13 +3415,17 @@ int main() {
 			audMs = ms(svcGetSystemTick() - t0a);
 #endif
 			if (game_quit_requested()) break;
-			if (paced && game_playing() && !halfFrame && !resumed) {
-				halfFrame = true;
-				firstUpdate = perfAudio - perfStart;
-				firstAudio = svcGetSystemTick() - perfAudio;
-				continue;
+			if (tickLoadSerial != loadSerial || !game_playing()) {
+				simDeadline = 0;
+			} else if (paced && !resumed && logicSteps < maxLogicStepsPerDraw) {
+				const u64 now = svcGetSystemTick();
+				const unsigned minSteps = game_render_60fps() ? 1 : 2;
+				if (logicSteps < minSteps || now >= simDeadline) {
+					firstUpdate += perfAudio - perfStart;
+					firstAudio += now - perfAudio;
+					continue;
+				}
 			}
-			halfFrame = false;
 		}
 
 #ifdef CELESTE_DEBUG
@@ -3450,8 +3512,8 @@ int main() {
 #endif
 		const unsigned botInterval = g_reduceDecor ? (g_isNew3DS ? 3u : 4u) : (g_isNew3DS ? 2u : 3u);
 		botPhase += logicSteps;
-		logicSteps = 0;
-		const bool drawBottom = bottom && (botPhase >= botInterval || !frameStats.count || (pressedNow & KEY_TOUCH));
+		const bool drawBottom = bottom && (botPhase >= botInterval || !frameStats.count || bottomTouchPending);
+		bottomTouchPending = false;
 		if (drawBottom) {
 			gpuPrepare(); screenClear(bottom, C3D_CLEAR_COLOR);
 			C2D_SceneBegin(bottom); C2D_ViewReset(); depth2D();
@@ -3474,13 +3536,18 @@ int main() {
 #endif
 		C3D_FrameEnd(0); rtInFrame = false; rtFlushFree();
 		const float usage = C3D_GetCmdBufUsage();
+
+
+
+
 		if (usage > cmdPeak) {
 			cmdPeak = usage;
 			cmdPeakMap = pagePhase == 1 ? pageMapIdx : -1;
 			cmdPeakRoom = pagePhase == 1 ? pageRoom : -1;
 		}
 		if (drewRight) ++stereoDrawFrames;
-		if (ok) frameStats.add(perfStart, perfAudio, perfPages, perfSync, perfTop, perfLower, perfFinish, drawBottom, paced && game_playing(), firstUpdate, firstAudio);
+		if (ok) frameStats.add(perfStart, perfAudio, perfPages, perfSync, perfTop, perfLower, perfFinish, drawBottom, paced && game_playing(), depth > 0.f, firstUpdate, firstAudio, logicSteps, skippedTicks);
+		logicSteps = 0;
 #ifdef CELESTE_DEBUG
 		endMs = ms(svcGetSystemTick() - dbgPreEnd);
 #endif

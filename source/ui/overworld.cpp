@@ -520,7 +520,14 @@ static void overworldEnd() {
 void overworldBegin(int startMode, bool unlockAll, HiresSnow *snow) { // Engine.Scene = new OverworldLoader(startMode)
 	uiHires = true; // text is measured with the UI text size while the scene is built and updated
 	testShortcutUnlock = unlockAll; cheatRefresh();
-	levelSoundsEnd(); // the Level scene (if any) ends
+#ifdef __3DS__
+	const bool leavingLevel = perfScene().map >= 0;
+	if (leavingLevel) Audio::LogLevelExitSources("before_cleanup");
+#endif
+	levelSoundsEnd();
+#ifdef __3DS__
+	if (leavingLevel) Audio::LogLevelExitSources("after_cleanup");
+#endif
 	overworldEnd();
 	releaseLevelTargets();
 	tileCacheFree(); plat_pages_phase(0); // the Overworld-only atlas pages replace the gameplay ones (3DS linear heap), before the mountain loads
@@ -783,6 +790,9 @@ static TextMenu *menuOptionsCreate() {
 	// port option, no original dialog key: how the 400x225 view fills the 400x240 top screen
 	menu->Add((new TextMenu::Slider(langIndex == LANG_ZH ? "上屏" : "Top screen", [](int i) -> std::string { return fitLabel(i); }, 0, 3, settings.ScreenFit))
 	              ->Change([](int v) { settings.ScreenFit = (uint8_t)v; }));
+	menu->Add((new TextMenu::Slider(langIndex == LANG_ZH ? "FPS 目标" : "Target FPS",
+	              [](int i) -> std::string { return i ? "60 FPS" : "30 FPS"; }, 0, 1, game_render_60fps() ? 1 : 0))
+	              ->Change([](int i) { game_set_render_60fps(i != 0); }));
 	// port option: the room map on the bottom screen (routebar.cpp); off = not drawn at all
 	menu->Add((new TextMenu::OnOff(minimapOptionLabel(), settings.HideMinimap == 0))->Change([](int b) { settings.HideMinimap = b ? 0 : 1; }));
 	menuEffectsAdd(menu);

@@ -5,6 +5,16 @@
 #include "game_internal.h"
 SettingsData settings;
 static bool settingsLoaded = false;
+static bool render60 = false;
+static constexpr int FRAME_RATE_SLOT = 13;
+
+bool game_render_60fps() { return render60; }
+void game_set_render_60fps(bool enabled) {
+	if (render60 == enabled) return;
+	render60 = enabled;
+	const uint8_t mode = enabled ? 60 : 30;
+	saveWrite(FRAME_RATE_SLOT, &mode, sizeof mode);
+}
 static uint32_t settingsCrc(const SettingsData &s) {
 	uint32_t h = 2166136261u; const uint8_t *d = (const uint8_t *)&s;
 	for (size_t i = 0; i < offsetof(SettingsData, crc); i++) h = (h ^ d[i]) * 16777619u;
@@ -13,6 +23,10 @@ static uint32_t settingsCrc(const SettingsData &s) {
 void settingsLoad() { // Settings.Instance: defaults when the file is absent or damaged
 	if (settingsLoaded) return;
 	settingsLoaded = true;
+	size_t rateSize = 0;
+	uint8_t *rate = plat_save_read(FRAME_RATE_SLOT, &rateSize);
+	render60 = rate && rateSize == 1 && *rate == 60;
+	free(rate);
 	if (plat_low_power()) settings.FxQuality = 1; // existing settings still take precedence
 	size_t n = 0; uint8_t *d = plat_save_read(SETTINGS_SLOT, &n);
 	if (!d) { settingsApplyVolumes(); return; }

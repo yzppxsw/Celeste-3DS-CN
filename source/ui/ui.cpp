@@ -517,10 +517,10 @@ static void completeSceneUpdate(); static void completeSceneRender(); static voi
 		break;
 	}
 	case UI_OPTIONS: { // MenuOptions.Create (the entries that apply to the 3DS): Disable Flashes, Screenshake, Music / Sounds volume, Speedrun Clock, Grab Mode, Crouch Dash Mode, Controller Config, plus the port's top-screen fit and bottom-screen map
-		const int n = 12;
+		const int n = 13;
 		if (dN) optIndex = (optIndex + 1) % n;
 		if (uN) optIndex = (optIndex + n - 1) % n;
-		if (bN || (optIndex == 11 && aN)) { profileSave(); settingsSave(); uiIndex = 0; if (pauseFromGame) { pauseFromGame = false; uiMode = UI_PLAY; pauseMenu.on = true; } else backToTitle(SM_RETURN_FROM_OPTIONS); }
+		if (bN || (optIndex == 12 && aN)) { profileSave(); settingsSave(); uiIndex = 0; if (pauseFromGame) { pauseFromGame = false; uiMode = UI_PLAY; pauseMenu.on = true; } else backToTitle(SM_RETURN_FROM_OPTIONS); }
 		else if (optIndex == 9 && aN) { uiMode = UI_BINDS; bindIndex = 0; bindCapture = 0; }
 		else if (optIndex == 10 && aN) { uiMode = UI_FX; pauseFxOpen(); } // port-added Effects switches, the same TextMenu rows as Options > Video > Effects
 		else if (lN || rN || aN) {
@@ -534,6 +534,7 @@ static void completeSceneUpdate(); static void completeSceneRender(); static voi
 			else if (optIndex == 6) settings.CrouchDashMode = (uint8_t)(!settings.CrouchDashMode);
 			else if (optIndex == 7) settings.ScreenFit = (uint8_t)((settings.ScreenFit + 4 + step) % 4); // Backdrop -> Stretch -> As is -> Crop
 			else if (optIndex == 8) settings.HideMinimap = !settings.HideMinimap;
+			else if (optIndex == 11) game_set_render_60fps(aN ? !game_render_60fps() : rN);
 		}
 		break;
 	}
@@ -677,14 +678,15 @@ void uiRender() {
 		std::string grab[3] = {dialogClean("OPTIONS_BUTTON_HOLD"), dialogClean("OPTIONS_BUTTON_INVERT"), dialogClean("OPTIONS_BUTTON_TOGGLE")};
 		std::string crouch[2] = {dialogClean("OPTIONS_BUTTON_PRESS"), dialogClean("OPTIONS_BUTTON_HOLD")};
 		bool zh = langIndex == LANG_ZH;
-		std::string rows[12] = {dialogClean("OPTIONS_DISABLE_FLASH") + "    " + (settings.DisableFlashes ? on : off), dialogClean("OPTIONS_DISABLE_SHAKE") + "    " + shake[settings.ScreenShake % 3],
+		std::string rows[13] = {dialogClean("OPTIONS_DISABLE_FLASH") + "    " + (settings.DisableFlashes ? on : off), dialogClean("OPTIONS_DISABLE_SHAKE") + "    " + shake[settings.ScreenShake % 3],
 			dialogClean("options_music") + "    " + std::to_string(settings.MusicVolume), dialogClean("options_sounds") + "    " + std::to_string(settings.SFXVolume),
 			dialogClean("options_speedrun") + "    " + clk[settings.SpeedrunClock % 3], dialogClean("OPTIONS_GRAB_MODE") + "    " + grab[settings.GrabMode % 3],
 			dialogClean("OPTIONS_CROUCH_DASH_MODE") + "    " + crouch[settings.CrouchDashMode % 2], std::string(zh ? "上屏    " : "Top screen    ") + fitLabel(settings.ScreenFit % 4),
-			std::string(minimapOptionLabel()) + "    " + (settings.HideMinimap ? off : on), dialogClean("OPTIONS_BTNCONFIG"), zh ? "特效" : "Effects", zh ? "返回" : "Back"};
-		for (int i = 0; i < 12; i++) {
+			std::string(minimapOptionLabel()) + "    " + (settings.HideMinimap ? off : on), dialogClean("OPTIONS_BTNCONFIG"), zh ? "特效" : "Effects",
+			std::string(zh ? "FPS 目标    " : "Target FPS    ") + (game_render_60fps() ? "60" : "30"), zh ? "返回" : "Back"};
+		for (int i = 0; i < 13; i++) {
 			uint32_t col = i == optIndex ? 0xFFD34AFF : 0xC8C8D8FF;
-			drawTextC(rows[i].c_str(), VIEW_W / 2.0f, 17 + i * 13, 0.18f, col);
+			drawTextC(rows[i].c_str(), VIEW_W / 2.0f, 17 + i * 12, 0.18f, col);
 		}
 		drawTextC(zh ? "左右调整   B 返回" : "Left/Right change   B back", VIEW_W / 2.0f, 173, zh ? 0.16f : 0.13f, 0x9090A8FF);
 		break;

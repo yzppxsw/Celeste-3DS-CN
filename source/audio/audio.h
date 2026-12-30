@@ -115,6 +115,9 @@ extern std::vector<SoundSource> roomSources;
 extern std::map<int, SoundSource> entSources;
 SoundSource &EntSource(int key, float x, float y);
 void RoomSourcesClear();
+#ifdef __3DS__
+void LogLevelExitSources(const char *step);
+#endif
 void RoomSourceAdd(const char *eventPath, float x, float y);
 } // namespace Audio
 struct AudioTrackState {

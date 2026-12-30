@@ -1100,7 +1100,17 @@ static void updateSwapBlock(int i) {
 	if (getenv("SWDBG") && frameCounter >= atoi(getenv("SWDBG")) && frameCounter < atoi(getenv("SWDBG")) + 12) fprintf(stderr, "SW %d y=%d lerp=%.3f tgt=%d spd=%.2f t=%.2f len=%.4f%c", frameCounter + 129, e.y, e.fx, e.counter, e.speed, e.timer, e.len, 10);
 	if (e.timer > 0) {
 		e.timer -= DT;
-		if (e.timer <= 0) { e.counter = 0; e.speed = 0; Audio::EntSource(i * 8 + 1, e.x + e.w * 0.5f, e.y + e.h * 0.5f).Play("event:/game/05_mirror_temple/swapblock_return"); } // returnSfx
+		if (e.timer <= 0) {
+			e.counter = 0;
+			e.speed = 0;
+			const float cxs = e.x + e.w * 0.5f, cys = e.y + e.h * 0.5f;
+			Audio::EntSource(i * 8, cxs, cys).Stop(false);
+			// At the origin there will be no movement or arrival to stop a new loop.
+			if (e.fx > 0.f)
+				Audio::EntSource(i * 8 + 1, cxs, cys).Play("event:/game/05_mirror_temple/swapblock_return");
+			else
+				Audio::EntSource(i * 8 + 1, cxs, cys).Stop(false);
+		}
 	}
 	if (e.counter == 1) e.speed = approach(e.speed, e.len, e.len / 0.2f * DT);
 	else e.speed = approach(e.speed, e.pct, e.pct / 1.5f * DT);
@@ -1113,9 +1123,14 @@ static void updateSwapBlock(int i) {
 		if (e.counter == 1) { vx = (ex2 - sx) * e.len; vy = (ey2 - sy) * e.len; }
 		if (e.fx < prev) { vx *= -1; vy *= -1; }
 		if (e.counter == 1 && sceneOnInterval(0.02f)) swapMoveParticles(e, ex2 - sx, ey2 - sy);
-		{ float cxs = e.x + e.w * 0.5f, cys = e.y + e.h * 0.5f; // Audio.Position(moveSfx / returnSfx); arriving at an end plays the end sounds
-		  if (e.fx == 0.f && e.counter == 0) { Audio::EntSource(i * 8 + 1, cxs, cys).Stop(); Audio::Play("event:/game/05_mirror_temple/swapblock_return_end", cxs, cys); }
-		  else if (e.fx == 1.f && e.counter == 1) Audio::Play("event:/game/05_mirror_temple/swapblock_move_end", cxs, cys); }
+		const float cxs = e.x + e.w * 0.5f, cys = e.y + e.h * 0.5f;
+		if (e.fx == 0.f && e.counter == 0) {
+			Audio::EntSource(i * 8 + 1, cxs, cys).Stop(false);
+			Audio::Play("event:/game/05_mirror_temple/swapblock_return_end", cxs, cys);
+		} else if (e.fx == 1.f && e.counter == 1) {
+			Audio::EntSource(i * 8, cxs, cys).Stop(false);
+			Audio::Play("event:/game/05_mirror_temple/swapblock_move_end", cxs, cys);
+		}
 		float tx = sx + (ex2 - sx) * e.fx, ty = sy + (ey2 - sy) * e.fx;
 		Ent &s = ents[i];
 		s.liftX = vx; s.remX += tx - (s.x + s.remX);
