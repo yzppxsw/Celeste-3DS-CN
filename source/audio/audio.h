@@ -115,6 +115,7 @@ extern std::vector<SoundSource> roomSources;
 extern std::map<int, SoundSource> entSources;
 SoundSource &EntSource(int key, float x, float y);
 void RoomSourcesClear();
+void StopPausedLevelSounds();
 #ifdef __3DS__
 void LogLevelExitSources(const char *step);
 #endif

@@ -525,6 +525,10 @@ void overworldBegin(int startMode, bool unlockAll, HiresSnow *snow) { // Engine.
 	if (leavingLevel) Audio::LogLevelExitSources("before_cleanup");
 #endif
 	levelSoundsEnd();
+	if (pauseFx) {
+		Audio::StopPausedLevelSounds();
+		clearPauseAudio();
+	}
 #ifdef __3DS__
 	if (leavingLevel) Audio::LogLevelExitSources("after_cleanup");
 #endif

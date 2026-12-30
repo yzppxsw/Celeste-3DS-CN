@@ -57,11 +57,26 @@ static void applyCutsceneEnd() {
 
  // Returns true when the game must not update this frame (paused or fading after a skip).
 static bool handlePauseInner(const Input &in);
+static bool pauseFx = false;
+static void clearPauseAudio() {
+	pauseFx = false;
+	Audio::PauseSnapshotEnd();
+	Audio::SetPauseMusic(false);
+	Audio::SetPauseGameplaySfx(false);
+}
 bool handlePause(const Input &in) {
-	static bool pauseFx = false;      // Level.StartPauseEffects / EndPauseEffects
 	bool ret = handlePauseInner(in);
-	if (pauseMenu.on && !pauseFx) { pauseFx = true; Audio::PauseSnapshotBegin(); if (!strcmp(Audio::CurrentMusic.c_str(), "event:/music/lvl0/bridge")) Audio::SetPauseMusic(true); Audio::SetPauseGameplaySfx(true); Audio::Play("event:/ui/game/pause"); }
-	else if (!pauseMenu.on && pauseFx) { pauseFx = false; Audio::PauseSnapshotEnd(); Audio::SetPauseMusic(false); Audio::SetPauseGameplaySfx(false); Audio::Play("event:/ui/game/unpause"); }
+	const bool menuOpen = pauseMenu.on || pauseOptionsOpen() || pauseMenu.giveUp;
+	if (menuOpen && !pauseFx) {
+		pauseFx = true;
+		Audio::PauseSnapshotBegin();
+		if (!strcmp(Audio::CurrentMusic.c_str(), "event:/music/lvl0/bridge")) Audio::SetPauseMusic(true);
+		Audio::SetPauseGameplaySfx(true);
+		Audio::Play("event:/ui/game/pause");
+	} else if (!menuOpen && pauseFx) {
+		clearPauseAudio();
+		Audio::Play("event:/ui/game/unpause");
+	}
 	return ret;
 }
 static bool handlePauseInner(const Input &in) {

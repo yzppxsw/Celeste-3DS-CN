@@ -1,12 +1,12 @@
 # 蔚蓝 3DS 中文版安装、升级与源码构建
 
-**stable 1.7 正式版 · Build 28**　中文版维护与打包 **yzppx**
+**stable 1.8 正式版 · Build 30**　中文版维护与打包 **yzppx**
 
 ## 快速安装
 
-- **旧版已经能玩**　[下载 CIA](https://github.com/yzppxsw/Celeste-3DS-CN/releases/download/stable-1.7/Celeste-stable-1.7.cia)。备份存档，把 CIA 放进 SD 卡的 `CIAS`，用 FBI 选择 Install CIA 覆盖安装。资源格式为 6 时无需重做中文或音乐。使用 Homebrew Launcher 的玩家可[下载 3DSX](https://github.com/yzppxsw/Celeste-3DS-CN/releases/download/stable-1.7/celeste3ds.3dsx)，替换 `3ds/celeste3ds/celeste3ds.3dsx`。
-- **第一次玩，Windows 64 位**　[下载安装向导](https://github.com/yzppxsw/Celeste-3DS-CN/releases/download/stable-1.7/Celeste-3DS-stable-1.7-Setup.exe)。内含程序和资源处理工具，无需另装 Python。这个 EXE 在电脑上运行。
-- **其他系统或手动安装**　[下载手动安装包](https://github.com/yzppxsw/Celeste-3DS-CN/releases/download/stable-1.7/Celeste-3DS-stable-1.7-SD-root.zip)，按[安装与目录说明](https://github.com/yzppxsw/Celeste-3DS-CN/blob/stable-1.7/INSTALL.md)操作。
+- **旧版已经能玩**　[下载 CIA](https://github.com/yzppxsw/Celeste-3DS-CN/releases/download/stable-1.8/Celeste-stable-1.8.cia)。备份存档，把 CIA 放进 SD 卡的 `CIAS`，用 FBI 选择 Install CIA 覆盖安装。资源格式为 6 时无需重做中文或音乐。使用 Homebrew Launcher 的玩家可[下载 3DSX](https://github.com/yzppxsw/Celeste-3DS-CN/releases/download/stable-1.8/celeste3ds.3dsx)，替换 `3ds/celeste3ds/celeste3ds.3dsx`。
+- **第一次玩，Windows 64 位**　[下载安装向导](https://github.com/yzppxsw/Celeste-3DS-CN/releases/download/stable-1.8/Celeste-3DS-stable-1.8-Setup.exe)。内含程序和资源处理工具，无需另装 Python。这个 EXE 在电脑上运行。
+- **其他系统或手动安装**　[下载手动安装包](https://github.com/yzppxsw/Celeste-3DS-CN/releases/download/stable-1.8/Celeste-3DS-stable-1.8-SD-root.zip)，按[安装与目录说明](https://github.com/yzppxsw/Celeste-3DS-CN/blob/stable-1.8/INSTALL.md)操作。
 
 ## 第一次安装
 
@@ -28,13 +28,13 @@
 
 - 掌机需能使用 FBI 或 Homebrew Launcher，任选一种启动方式。电脑需能读写掌机 SD 卡。操作前关闭游戏，关机后取卡。
 - 下文用 `F:\` 举例，请换成自己的盘符。打开盘符后直接看到 `Nintendo 3DS`、`3ds` 等文件夹的这一层就是**卡根目录**。不要把游戏装进 `Nintendo 3DS` 里面。
-- 在电脑上新建空文件夹，例如 `C:\Celeste3DS\stable-1.7`，把下载的 ZIP **完整解压**进去。确认能同时看到 `Chinese.cmd`、`tools`、`3ds`、`CIAS`。不要在压缩软件里直接双击脚本。
+- 在电脑上新建空文件夹，例如 `C:\Celeste3DS\stable-1.8`，把下载的 ZIP **完整解压**进去。确认能同时看到 `Chinese.cmd`、`tools`、`3ds`、`CIAS`。不要在压缩软件里直接双击脚本。
 - 卡上已有游戏时，先将整个 `F:\3ds\celeste3ds\` 复制到电脑的独立备份目录，确认 `save*.bin` 和已有的 `.bak` 都在。另存旧版安装包以便回退。合并目录时保留原有文件，无需格式化卡或卸载旧版。
 
 <a id="upgrade"></a>
 ## A　升级旧版，保留存档
 
-1. 用记事本打开卡上的 `3ds/celeste3ds/version.txt`。**内容为 6** 表示资源格式匹配。stable 1.7 是程序版本，文件里仍然应该写 6。
+1. 用记事本打开卡上的 `3ds/celeste3ds/version.txt`。**内容为 6** 表示资源格式匹配。stable 1.8 是程序版本，文件里仍然应该写 6。
 2. 若旧版中文、音乐都正常，直接按下表更新你使用的入口。**无需重新转换资源、安装 Python 或运行 Chinese.cmd**。若两种入口都用，就更新两行。
 3. 如果文件缺失，先检查是否多套了一层目录。确认资源不完整或格式不匹配时，保留备份并按 [B](#assets) 重新准备匹配资源。只有中文缺失时从 [C](#chinese) 开始。
 
@@ -51,7 +51,7 @@
 1. 在电脑 Steam 库中右击 Celeste → 管理 → 浏览本地文件。打开的游戏目录下应有 `Content`，里面能找到 `Dialog` 和 `Graphics`。记下这个位置，下一节还要用。
 2. 用电脑上的 Chrome、Edge 或 Firefox 打开上游 [SD Card Maker](https://nattensmadrigal.codeberg.page/madeleine-3ds/)。在 **Your Celeste folder** 选择刚才的 `Celeste` 或 `Content` 文件夹。不要选择 SD 卡或下载的 3DS 安装包。
 3. 想要音乐和音效就勾选 **Include audio**。音频会额外占用约 650 MB，转换时间也更长。需要卡带曲目和试听时，可按上游页面的可选步骤下载辅助工具，在 Windows 运行 `make_renders.cmd`，选择自己的游戏目录，再让页面读取生成的 `celeste-audio-renders`。
-4. 点击 **Make the SD card zip**，保持网页打开直到下载完成。把生成的资源 ZIP 解压到电脑上另一个空目录，例如 `C:\Celeste3DS\Assets`。上游页面提供的安装二维码对应上游程序，中文版请用本项目的 stable 1.7。
+4. 点击 **Make the SD card zip**，保持网页打开直到下载完成。把生成的资源 ZIP 解压到电脑上另一个空目录，例如 `C:\Celeste3DS\Assets`。上游页面提供的安装二维码对应上游程序，中文版请用本项目的 stable 1.8。
 5. 先打开解压出的 `3ds/celeste3ds/version.txt`，确认是 **6**。若上游已改用其他格式，请使用与该格式匹配的程序，或找能生成格式 6 的转换器。手改数字不会转换数据。
 6. 把资源目录中的 `3ds` 合并到卡根目录。确认卡上 `3ds/celeste3ds/` 里有 `atlas.bin`、`pagegroups.txt`、地图和 `gfx/`。选了音频还应有 `audio/`。接着生成中文，最后再复制中文版程序。
 
@@ -59,7 +59,7 @@
 ## C　生成简体中文文件
 
 1. Windows 推荐使用 64 位 Python 3.10–3.13，安装时勾选将 Python 加入 PATH。新开命令提示符，运行 `python --version`，确认能看到版本号。
-2. 回到 **stable-1.7 安装包解压目录**，双击 `Chinese.cmd`。首次运行会在旁边创建 `.venv` 并联网安装 NumPy、Pillow。保持窗口打开。
+2. 回到 **stable-1.8 安装包解压目录**，双击 `Chinese.cmd`。首次运行会在旁边创建 `.venv` 并联网安装 NumPy、Pillow。保持窗口打开。
 3. 弹出选择框后，选 Steam 的 `Celeste` 或 `Content` 文件夹。看到“中文资源已生成”后，打开 **Chinese.cmd 旁边新出现的** `SD/3ds/celeste3ds/`，确认以下四个文件齐全。
 
 ```text
@@ -180,17 +180,17 @@ ls "$DEVKITARM/3ds_rules" "$DEVKITPRO/libctru/include/3ds.h"
 
 ### 2. 取固定版本源码
 
-下面的命令会把 stable 1.7 标签检出到新的目录。建议使用 Linux 家目录，避免路径空格和 Windows 换行符影响 Makefile。
+下面的命令会把 stable 1.8 标签检出到新的目录。建议使用 Linux 家目录，避免路径空格和 Windows 换行符影响 Makefile。
 
 ```bash
 cd ~
-git clone --branch stable-1.7 --depth 1 https://github.com/yzppxsw/Celeste-3DS-CN.git celeste-stable-1.7
-cd celeste-stable-1.7
+git clone --branch stable-1.8 --depth 1 https://github.com/yzppxsw/Celeste-3DS-CN.git celeste-stable-1.8
+cd celeste-stable-1.8
 cat tools/ASSET_FORMAT_VERSION
 ls Makefile packaging/build.sh source/modules.txt
 ```
 
-也可以下载 [stable 1.7 源码 ZIP](https://github.com/yzppxsw/Celeste-3DS-CN/releases/download/stable-1.7/Celeste-3DS-CN-stable-1.7-source.zip)，解压后进入含有 `Makefile` 的目录，跳过克隆。资源版本应显示 `6`。
+也可以下载 [stable 1.8 源码 ZIP](https://github.com/yzppxsw/Celeste-3DS-CN/releases/download/stable-1.8/Celeste-3DS-CN-stable-1.8-source.zip)，解压后进入含有 `Makefile` 的目录，跳过克隆。资源版本应显示 `6`。
 
 ### 3. 选择构建方式
 
@@ -208,8 +208,8 @@ ls -lh out/celeste3ds.cia out/celeste3ds.3dsx
 **只生成 3DSX**，可直接执行脚本里的 Make 步骤，跳过 bannertool 和 makerom。此时产物在源码根目录。
 
 ```bash
-make -j4 JUMBO=1 ROMFS= EXTRA="-DPORT_BUILD=28 -DPORT_STABLE=1.7 -DNO_TEST_SHORTCUTS" \
-  ICON=packaging/icon.png APP_TITLE=Celeste APP_DESCRIPTION="Celeste 3DS CN stable 1.7" APP_AUTHOR=yzppx
+make -j4 JUMBO=1 ROMFS= EXTRA="-DPORT_BUILD=30 -DPORT_STABLE=1.8 -DNO_TEST_SHORTCUTS" \
+  ICON=packaging/icon.png APP_TITLE=Celeste APP_DESCRIPTION="Celeste 3DS CN stable 1.8" APP_AUTHOR=yzppx
 ls -lh celeste3ds.3dsx
 ```
 
@@ -221,8 +221,8 @@ ls -lh celeste3ds.3dsx
 ### 测试日志与反馈
 
 1. 记下章节、位置、触发动作和大致游玩时长。**从游戏内正常退出**，等回到 HOME 或启动器后关机取卡。请在下次启动游戏前复制日志，以免同名文件被覆盖。
-2. 打开卡根目录下的 `3ds/celeste3ds/logs/`，复制同一次测试的 **`frame-time.log`** 和 **`audio-stream.log`**。前者用于分析帧率、逻辑 Hz、加载和 3D，后者用于分析音乐和音效。若反馈离开关卡时的声音问题，请同时附上本次的 `audio-exit.log`。打开两份文件，首行应含 `version=stable_1.7 build=28` 和机型。机型识别有误请手动注明。
-3. 在电脑上只选中这两个文件，右键压缩为 ZIP，例如 `New3DSLL-1.7-Ch5.zip`。不同测试请分开压缩。**只上传日志**，不要上传整个游戏文件夹、存档、游戏资源、DSP 固件或设备序列号。
+2. 打开卡根目录下的 `3ds/celeste3ds/logs/`，复制同一次测试的 **`frame-time.log`** 和 **`audio-stream.log`**。前者用于分析帧率、逻辑 Hz、加载和 3D，后者用于分析音乐和音效。若反馈离开关卡时的声音问题，请同时附上本次的 `audio-exit.log`。打开两份文件，首行应含 `version=stable_1.8 build=30` 和机型。机型识别有误请手动注明。
+3. 在电脑上只选中这两个文件，右键压缩为 ZIP，例如 `New3DSLL-1.8-Ch5.zip`。不同测试请分开压缩。**只上传日志**，不要上传整个游戏文件夹、存档、游戏资源、DSP 固件或设备序列号。
 4. 登录 GitHub，点击 [填写众测反馈](https://github.com/yzppxsw/Celeste-3DS-CN/issues/new?template=playtest.md)。填写机型、启动方式、章节、操作、声音和 3D 状态。把 ZIP 拖进正文编辑框，等附件上传完并显示链接后点击 **Create / Submit new issue**。如果已有相同问题，也可在[现有 Issues](https://github.com/yzppxsw/Celeste-3DS-CN/issues) 下补充。帖子和附件公开可见，提交前请检查内容。
 5. 崩溃或卡死可能来不及写入日志。没有新日志也可以发帖，请写清最后一步、能否复现、音乐是否继续，并附去掉个人信息的错误画面照片。旧日志请标注为上次运行。若存档异常，先保留卡上的文件和电脑备份，避免反复覆盖。
 
@@ -231,7 +231,7 @@ ls -lh celeste3ds.3dsx
 | 现象 | 优先检查 |
 | --- | --- |
 | 找不到游戏文件，或提示缺少 version.txt | 查看卡上是否多了一层 `SD/`、压缩包名称或 `3ds/3ds/`。只安装 CIA 无法生成地图和图集。 |
-| 提示格式过新或过旧 | 对照卡上的 `version.txt` 和程序要求。stable 1.7 需要 6。保留存档，用匹配版本重新生成或恢复整套资源。 |
+| 提示格式过新或过旧 | 对照卡上的 `version.txt` 和程序要求。stable 1.8 需要 6。保留存档，用匹配版本重新生成或恢复整套资源。 |
 | 运行 Chinese.cmd 失败 | 在安装包目录打开命令提示符运行 `Chinese.cmd`，看第一条报错。先确认 Python 版本、网络和目录写入权限。缺少 chinese.fnt 或 Simplified Chinese.txt 时，重新选择 Steam 原版目录，检查 `Content/Dialog`。 |
 | 切换语言后有方框或缺字 | 检查 C 节的四个文件，尤其是 `gfx/font_hi.t3x`。若刚覆盖过基础资源，重新合并中文。 |
 | 有画面但静音 | 确认游戏音量、D 节中四个音频文件和 `3ds/dspfirm.cdc`。若转换时没有勾选音频，按 B 节重新生成并合并音频。 |
@@ -250,5 +250,5 @@ ls -lh celeste3ds.3dsx
 
 ```powershell
 python -m pip install numpy Pillow pyinstaller
-python -m PyInstaller --onefile --name Celeste-3DS-stable-1.7-Setup --icon packaging/icon.png --add-data "out/celeste3ds.cia:out" --add-data "out/celeste3ds.3dsx:out" tools/setup_sd.py
+python -m PyInstaller --onefile --name Celeste-3DS-stable-1.8-Setup --icon packaging/icon.png --add-data "out/celeste3ds.cia:out" --add-data "out/celeste3ds.3dsx:out" tools/setup_sd.py
 ```

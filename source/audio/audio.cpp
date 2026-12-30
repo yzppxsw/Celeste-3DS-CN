@@ -400,6 +400,19 @@ namespace Audio {
 		fclose(f);
 	}
 #endif
+	void StopPausedLevelSounds() {
+		// Paused one-shots can still have queued samples. Clear them before
+		// unpausing the gameplay bus on the way to the chapter or file menu.
+		for (auto &d : delayed) {
+			if (!d.used) continue;
+			const int bus = busOf(d.path);
+			if (bus == BUS_GAMEPLAY || bus == BUS_STINGS) d.used = false;
+		}
+		SetMusic(nullptr, false, false);
+		SetAmbience(nullptr);
+		BusStopAll("bus:/gameplay_sfx", true);
+		BusStopAll("bus:/music/stings", true);
+	}
 	void RoomSourceAdd(const char *eventPath, float x, float y) {
 		if (!eventPath || !*eventPath || !strcmp(eventPath, "null") || roomSources.size() >= 64) return;
 		roomSources.emplace_back(); SoundSource &s = roomSources.back();
